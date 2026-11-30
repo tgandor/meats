@@ -1,6 +1,6 @@
 import sys
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, filedialog
 import pycosat
 from itertools import combinations, chain
 import time
@@ -153,6 +153,8 @@ class ModernSudokuApp:
             "solve_btn": "#4caf50",
             "clear_btn": "#f44336",
             "check_btn": "#ff9800",
+            "guess_latest": "#69e781",
+            "guess_older": ["#69e781", "#55c96c", "#419f57", "#347e48", "#285f38"],
             "solved_fg": "#4caf50",
             "user_fg": "#ffffff",
             "preset_fg": "#87ceeb",
@@ -171,6 +173,9 @@ class ModernSudokuApp:
         # marks[r][c] = dict  digit -> mark_type  (only for empty cells)
         self.marks = [[{} for _ in range(9)] for _ in range(9)]
         self.mark_mode = None    # None | MARK_DIGIT | MARK_DOT | MARK_VLINE | MARK_HLINE
+        self.checkpoints = []
+        self.guess_depth = {}    # (r, c) -> checkpoint depth
+        self.guess_armed = False
         self.check_rules_var = tk.BooleanVar(value=False)
 
         self._setup_ui()
@@ -183,8 +188,6 @@ class ModernSudokuApp:
     def _get_fg_color(self, r, c, violations=None):
         if (r, c) in self.preset_cells:
             return self.COLORS["preset_fg"]
-        if (r, c) in self.solved_cells:
-            return self.COLORS["solved_fg"]
         if (r, c) in self.wrong_cells:
             return self.COLORS["wrong_fg"]
         if self.check_rules_var.get():
@@ -192,7 +195,18 @@ class ModernSudokuApp:
                 violations = self._find_violations()
             if (r, c) in violations:
                 return self.COLORS["violation_fg"]
+        if (r, c) in self.solved_cells:
+            return self.COLORS["solved_fg"]
+        if (r, c) in self.guess_depth:
+            return self._guess_color(self.guess_depth[(r, c)])
         return self.COLORS["user_fg"]
+
+    def _guess_color(self, depth):
+        if not self.checkpoints:
+            return self.COLORS["guess_latest"]
+        offset = len(self.checkpoints) - depth
+        palette = self.COLORS["guess_older"]
+        return palette[min(offset, len(palette) - 1)]
 
     def _redraw_cell(self, r, c, violations=None):
         canvas = self.cells[(r, c)]
@@ -325,6 +339,34 @@ class ModernSudokuApp:
             command=self.check_action,
         ).pack(fill="x", pady=5)
 
+        self.guess_button = tk.Button(
+            action_frame,
+            text="ZGADNIJ",
+            font=("Helvetica", 12),
+            bg=self.COLORS["highlight"],
+            fg="white", relief="flat",
+            command=self.arm_guess,
+        )
+        self.guess_button.pack(fill="x", pady=5)
+
+        tk.Button(
+            action_frame,
+            text="COFNIJ DO PUNKTU",
+            font=("Helvetica", 12),
+            bg=self.COLORS["clear_btn"],
+            fg="white", relief="flat",
+            command=self.revert_checkpoint,
+        ).pack(fill="x", pady=5)
+
+        tk.Button(
+            action_frame,
+            text="ZAPISZ .TXT",
+            font=("Helvetica", 12),
+            bg=self.COLORS["highlight"],
+            fg="white", relief="flat",
+            command=self.save_puzzle,
+        ).pack(fill="x", pady=5)
+
         tk.Checkbutton(
             control_frame,
             text="Sprawdzaj reguły",
@@ -371,10 +413,28 @@ class ModernSudokuApp:
             return
 
         val = int(num)
+        if val == 0 and self.guess_armed:
+            self.guess_armed = False
+            self.guess_button.config(
+                text="ZGADNIJ",
+                bg=self.COLORS["highlight"],
+            )
+        if val != 0 and self.guess_armed:
+            self._create_checkpoint()
+            depth = len(self.checkpoints)
+            self.guess_depth[(r, c)] = depth
+            self.guess_armed = False
+            self.guess_button.config(
+                text="ZGADNIJ",
+                bg=self.COLORS["highlight"],
+            )
+
         self.grid_data[r][c] = val
         self.marks[r][c].clear()
         self.wrong_cells.discard((r, c))
         self.solved_cells.discard((r, c))
+        if val == 0:
+            self.guess_depth.pop((r, c), None)
 
         if val != 0:
             self._cleanup_marks_for_digit(r, c, val)
@@ -387,6 +447,60 @@ class ModernSudokuApp:
                 for cc in range(9):
                     if (rr, cc) != (r, c) and self.grid_data[rr][cc] != 0:
                         self._redraw_cell(rr, cc, violations)
+
+    def arm_guess(self):
+        if not self.selected_cell:
+            messagebox.showinfo("Zgadnij", "Najpierw wybierz pustą komórkę.")
+            return
+        r, c = self.selected_cell
+        if (r, c) in self.preset_cells:
+            messagebox.showinfo("Zgadnij", "Nie można oznaczyć jako zgadnięcia cyfry początkowej.")
+            return
+
+        self.guess_armed = not self.guess_armed
+        if self.guess_armed:
+            self.guess_button.config(
+                text="ZGADNIJ: WYBIERZ CYFRĘ",
+                bg=self.COLORS["guess_latest"],
+            )
+        else:
+            self.guess_button.config(
+                text="ZGADNIJ",
+                bg=self.COLORS["highlight"],
+            )
+
+    def _create_checkpoint(self):
+        snapshot = {
+            "grid": [row[:] for row in self.grid_data],
+            "marks": [[dict(cell_marks) for cell_marks in row] for row in self.marks],
+            "guess_depth": dict(self.guess_depth),
+            "wrong_cells": set(self.wrong_cells),
+            "solved_cells": set(self.solved_cells),
+        }
+        self.checkpoints.append(snapshot)
+
+    def revert_checkpoint(self):
+        if not self.checkpoints:
+            messagebox.showinfo("Cofnij", "Brak punktu kontrolnego do przywrócenia.")
+            return
+
+        snapshot = self.checkpoints.pop()
+        self.grid_data = [row[:] for row in snapshot["grid"]]
+        self.marks = [[dict(cell_marks) for cell_marks in row] for row in snapshot["marks"]]
+        self.guess_depth = dict(snapshot["guess_depth"])
+        self.wrong_cells = set(snapshot["wrong_cells"])
+        self.solved_cells = set(snapshot["solved_cells"])
+        self.guess_armed = False
+        self.mark_mode = None
+        self.guess_button.config(
+            text="ZGADNIJ",
+            bg=self.COLORS["highlight"],
+        )
+        self._redraw_all()
+        messagebox.showinfo(
+            "Cofnij",
+            "Przywrócono stan przed ostatnim zgadnięciem.",
+        )
 
     def _cleanup_marks_for_digit(self, r, c, digit):
         """Remove marks for `digit` from every peer (same row, col, 3×3 box)."""
@@ -413,7 +527,9 @@ class ModernSudokuApp:
             "- lub _ lub = + cyfra          →  − (pozioma kreska)\n"
             "\nPonowne wpisanie tego samego znacznika — usuwa go.\n"
             "Wpisanie cyfry usuwa konfliktujące znaczniki "
-            "z wiersza, kolumny i bloku.",
+            "z wiersza, kolumny i bloku.\n"
+            "\nZGADNIJ tworzy punkt przed wpisaniem jednej cyfry.\n"
+            "COFNIJ DO PUNKTU przywraca stan sprzed ostatniego zgadnięcia.",
         )
 
     # ── mark input ───────────────────────────────────────────────────────────
@@ -488,6 +604,13 @@ class ModernSudokuApp:
     # ── board management ─────────────────────────────────────────────────────
 
     def reset_board(self):
+        self.checkpoints.clear()
+        self.guess_depth.clear()
+        self.guess_armed = False
+        self.guess_button.config(
+            text="ZGADNIJ",
+            bg=self.COLORS["highlight"],
+        )
         if self.solved_cells:
             # Level 1: remove only algorithm-filled cells
             for r, c in self.solved_cells:
@@ -528,6 +651,11 @@ class ModernSudokuApp:
     # ── solving ──────────────────────────────────────────────────────────────
 
     def solve_action(self):
+        self.guess_armed = False
+        self.guess_button.config(
+            text="ZGADNIJ",
+            bg=self.COLORS["highlight"],
+        )
         input_grid = [row[:] for row in self.grid_data]
         solution, is_unique = solve_sudoku_logic(input_grid)
 
@@ -665,6 +793,37 @@ class ModernSudokuApp:
 
     # ── file loading ─────────────────────────────────────────────────────────
 
+    def save_puzzle(self):
+        if self._find_violations():
+            messagebox.showerror(
+                "Zapisz",
+                "Nie można zapisać planszy z powtarzającymi się cyframi "
+                "w wierszu, kolumnie lub bloku 3×3.",
+            )
+            return
+
+        filename = filedialog.asksaveasfilename(
+            title="Zapisz planszę Sudoku",
+            defaultextension=".txt",
+            filetypes=[("Pliki tekstowe", "*.txt"), ("Wszystkie pliki", "*.*")],
+        )
+        if not filename:
+            return
+
+        lines = [
+            "".join("." if self.grid_data[r][c] == 0 else str(self.grid_data[r][c])
+                     for c in range(9))
+            for r in range(9)
+        ]
+        try:
+            with open(filename, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            messagebox.showerror("Zapisz", f"Nie można zapisać pliku: {e}")
+            return
+
+        messagebox.showinfo("Zapisz", f"Zapisano planszę do:\n{filename}")
+
     def load_puzzle_from_file(self, filename):
         try:
             with open(filename) as f:
@@ -693,8 +852,15 @@ class ModernSudokuApp:
         self.preset_cells.clear()
         self.solved_cells.clear()
         self.wrong_cells.clear()
+        self.checkpoints.clear()
+        self.guess_depth.clear()
+        self.guess_armed = False
         self.selected_cell = None
         self.mark_mode = None
+        self.guess_button.config(
+            text="ZGADNIJ",
+            bg=self.COLORS["highlight"],
+        )
         for r in range(9):
             for c in range(9):
                 self.cells[(r, c)].config(bg=self.COLORS["cell_bg"])
