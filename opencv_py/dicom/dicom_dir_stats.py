@@ -19,6 +19,12 @@ def parse_args():
         action="store_true",
         help="Wyświetla SOPInstanceUID i ścieżki dla unikalnych plików",
     )
+    parser.add_argument(
+        "--no-repeats",
+        "-nr",
+        action="store_true",
+        help="Nie wyświetla powtórzonych SOPInstanceUID w raporcie",
+    )
     return parser.parse_args()
 
 
@@ -207,7 +213,9 @@ def main():
         print("Nie udało się odczytać prawidłowych plików DICOM.")
         sys.exit(1)
 
-    print_report(series_data, skipped_files, repeated_sop_paths)
+    print_report(
+        series_data, skipped_files, [] if args.no_repeats else repeated_sop_paths
+    )
 
     if args.unique:
         repeated_sop_uids = {x[0] for x in repeated_sop_paths}
