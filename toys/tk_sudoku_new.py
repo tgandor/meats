@@ -1,3 +1,4 @@
+import json
 import sys
 import tkinter as tk
 from tkinter import messagebox, filedialog
@@ -365,6 +366,15 @@ class ModernSudokuApp:
             bg=self.COLORS["highlight"],
             fg="white", relief="flat",
             command=self.save_puzzle,
+        ).pack(fill="x", pady=5)
+
+        tk.Button(
+            action_frame,
+            text="ZAPISZ GRĘ .SUD",
+            font=("Helvetica", 12),
+            bg=self.COLORS["highlight"],
+            fg="white", relief="flat",
+            command=self.save_game,
         ).pack(fill="x", pady=5)
 
         tk.Checkbutton(
@@ -793,6 +803,216 @@ class ModernSudokuApp:
 
     # ── file loading ─────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _serialize_cells(cells):
+        return [list(cell) for cell in sorted(cells)]
+
+    @staticmethod
+    def _serialize_guess_depth(guess_depth):
+        return [[r, c, depth] for (r, c), depth in sorted(guess_depth.items())]
+
+    def _serialize_marks(self, marks):
+        return [
+            [
+                {str(digit): mark_type for digit, mark_type in cell_marks.items()}
+                for cell_marks in row
+            ]
+            for row in marks
+        ]
+
+    def _serialize_checkpoint(self, checkpoint):
+        return {
+            "grid": checkpoint["grid"],
+            "marks": self._serialize_marks(checkpoint["marks"]),
+            "guess_depth": self._serialize_guess_depth(checkpoint["guess_depth"]),
+            "wrong_cells": self._serialize_cells(checkpoint["wrong_cells"]),
+            "solved_cells": self._serialize_cells(checkpoint["solved_cells"]),
+        }
+
+    def save_game(self):
+        filename = filedialog.asksaveasfilename(
+            title="Zapisz grę Sudoku",
+            defaultextension=".sud",
+            filetypes=[("Zapis gry Sudoku", "*.sud"), ("Wszystkie pliki", "*.*")],
+        )
+        if not filename:
+            return
+
+        state = {
+            "format": "tk_sudoku_game",
+            "version": 1,
+            "grid": self.grid_data,
+            "preset_cells": self._serialize_cells(self.preset_cells),
+            "solved_cells": self._serialize_cells(self.solved_cells),
+            "wrong_cells": self._serialize_cells(self.wrong_cells),
+            "marks": self._serialize_marks(self.marks),
+            "checkpoints": [
+                self._serialize_checkpoint(checkpoint)
+                for checkpoint in self.checkpoints
+            ],
+            "guess_depth": self._serialize_guess_depth(self.guess_depth),
+            "guess_armed": self.guess_armed,
+            "selected_cell": list(self.selected_cell) if self.selected_cell else None,
+            "mark_mode": self.mark_mode,
+            "check_rules": self.check_rules_var.get(),
+        }
+        try:
+            with open(filename, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=2)
+                f.write("\n")
+        except OSError as e:
+            messagebox.showerror("Zapisz grę", f"Nie można zapisać pliku: {e}")
+            return
+
+        messagebox.showinfo("Zapisz grę", f"Zapisano grę do:\n{filename}")
+
+    @staticmethod
+    def _decode_grid(grid):
+        if (
+            not isinstance(grid, list)
+            or len(grid) != 9
+            or any(not isinstance(row, list) or len(row) != 9 for row in grid)
+            or any(type(value) is not int or not 0 <= value <= 9
+                   for row in grid for value in row)
+        ):
+            raise ValueError("plansza musi zawierać 9 wierszy po 9 cyfr z zakresu 0–9")
+        return [row[:] for row in grid]
+
+    @staticmethod
+    def _decode_cells(cells, item_size=2):
+        if not isinstance(cells, list):
+            raise ValueError("nieprawidłowa lista komórek")
+        result = set()
+        for item in cells:
+            if (
+                not isinstance(item, list)
+                or len(item) != item_size
+                or any(type(value) is not int for value in item)
+                or not 0 <= item[0] < 9
+                or not 0 <= item[1] < 9
+            ):
+                raise ValueError("nieprawidłowa pozycja komórki")
+            result.add(tuple(item))
+        return result
+
+    @classmethod
+    def _decode_guess_depth(cls, values):
+        decoded = cls._decode_cells(values, item_size=3)
+        guess_depth = {}
+        for r, c, depth in decoded:
+            if depth < 1:
+                raise ValueError("nieprawidłowa głębokość zgadnięcia")
+            guess_depth[(r, c)] = depth
+        return guess_depth
+
+    @staticmethod
+    def _decode_marks(marks):
+        valid_mark_types = {MARK_DIGIT, MARK_DOT, MARK_VLINE, MARK_HLINE}
+        if (
+            not isinstance(marks, list)
+            or len(marks) != 9
+            or any(not isinstance(row, list) or len(row) != 9 for row in marks)
+        ):
+            raise ValueError("znaczniki muszą zawierać 9 wierszy po 9 komórek")
+
+        decoded = [[{} for _ in range(9)] for _ in range(9)]
+        for r, row in enumerate(marks):
+            for c, cell_marks in enumerate(row):
+                if not isinstance(cell_marks, dict):
+                    raise ValueError("nieprawidłowy zestaw znaczników")
+                for digit, mark_type in cell_marks.items():
+                    try:
+                        digit = int(digit)
+                    except (TypeError, ValueError):
+                        raise ValueError("nieprawidłowa cyfra znacznika") from None
+                    if not 1 <= digit <= 9 or mark_type not in valid_mark_types:
+                        raise ValueError("nieprawidłowy typ znacznika")
+                    decoded[r][c][digit] = mark_type
+        return decoded
+
+    @classmethod
+    def _decode_checkpoint(cls, checkpoint):
+        if not isinstance(checkpoint, dict):
+            raise ValueError("nieprawidłowy punkt kontrolny")
+        return {
+            "grid": cls._decode_grid(checkpoint["grid"]),
+            "marks": cls._decode_marks(checkpoint["marks"]),
+            "guess_depth": cls._decode_guess_depth(checkpoint["guess_depth"]),
+            "wrong_cells": cls._decode_cells(checkpoint["wrong_cells"]),
+            "solved_cells": cls._decode_cells(checkpoint["solved_cells"]),
+        }
+
+    @classmethod
+    def _decode_game_state(cls, state):
+        if (
+            not isinstance(state, dict)
+            or state.get("format") != "tk_sudoku_game"
+            or state.get("version") != 1
+        ):
+            raise ValueError("nieznany format lub wersja pliku gry")
+
+        guess_armed = state["guess_armed"]
+        check_rules = state["check_rules"]
+        if type(guess_armed) is not bool or type(check_rules) is not bool:
+            raise ValueError("nieprawidłowy stan opcji gry")
+        selected_cell = state["selected_cell"]
+        if selected_cell is not None:
+            selected = cls._decode_cells([selected_cell])
+            selected_cell = next(iter(selected))
+
+        mark_mode = state["mark_mode"]
+        if mark_mode not in (None, MARK_DIGIT, MARK_DOT, MARK_VLINE, MARK_HLINE):
+            raise ValueError("nieprawidłowy tryb znacznika")
+        checkpoints = state["checkpoints"]
+        if not isinstance(checkpoints, list):
+            raise ValueError("nieprawidłowa lista punktów kontrolnych")
+
+        return {
+            "grid": cls._decode_grid(state["grid"]),
+            "preset_cells": cls._decode_cells(state["preset_cells"]),
+            "solved_cells": cls._decode_cells(state["solved_cells"]),
+            "wrong_cells": cls._decode_cells(state["wrong_cells"]),
+            "marks": cls._decode_marks(state["marks"]),
+            "checkpoints": [cls._decode_checkpoint(item) for item in checkpoints],
+            "guess_depth": cls._decode_guess_depth(state["guess_depth"]),
+            "guess_armed": guess_armed,
+            "selected_cell": selected_cell,
+            "mark_mode": mark_mode,
+            "check_rules": check_rules,
+        }
+
+    def _load_game_from_file(self, filename):
+        try:
+            with open(filename, encoding="utf-8") as f:
+                state = self._decode_game_state(json.load(f))
+        except OSError as e:
+            messagebox.showerror("Błąd", f"Nie można otworzyć pliku: {e}")
+            return
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+            messagebox.showerror("Błąd", f"Nieprawidłowy plik gry: {e}")
+            return
+
+        self.grid_data = state["grid"]
+        self.preset_cells = state["preset_cells"]
+        self.solved_cells = state["solved_cells"]
+        self.wrong_cells = state["wrong_cells"]
+        self.marks = state["marks"]
+        self.checkpoints = state["checkpoints"]
+        self.guess_depth = state["guess_depth"]
+        self.guess_armed = state["guess_armed"]
+        self.selected_cell = state["selected_cell"]
+        self.mark_mode = state["mark_mode"]
+        self.check_rules_var.set(state["check_rules"])
+        self.guess_button.config(
+            text="ZGADNIJ: WYBIERZ CYFRĘ" if self.guess_armed else "ZGADNIJ",
+            bg=self.COLORS["guess_latest"] if self.guess_armed else self.COLORS["highlight"],
+        )
+        for r in range(9):
+            for c in range(9):
+                bg = self.COLORS["accent"] if self.selected_cell == (r, c) else self.COLORS["cell_bg"]
+                self.cells[(r, c)].config(bg=bg)
+        self._redraw_all()
+
     def save_puzzle(self):
         if self._find_violations():
             messagebox.showerror(
@@ -825,8 +1045,12 @@ class ModernSudokuApp:
         messagebox.showinfo("Zapisz", f"Zapisano planszę do:\n{filename}")
 
     def load_puzzle_from_file(self, filename):
+        if filename.lower().endswith(".sud"):
+            self._load_game_from_file(filename)
+            return
+
         try:
-            with open(filename) as f:
+            with open(filename, encoding="utf-8") as f:
                 content = f.read()
         except OSError as e:
             messagebox.showerror("Błąd", f"Nie można otworzyć pliku: {e}")
