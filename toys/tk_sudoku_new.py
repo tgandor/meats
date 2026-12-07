@@ -590,10 +590,10 @@ class ModernSudokuApp:
         if char == ".":
             self.mark_mode = MARK_DOT
             return
-        if char in r"\|/":
+        if char and char in r"\|/":
             self.mark_mode = MARK_VLINE
             return
-        if char in "-_=":
+        if char and char in "-_=":
             self.mark_mode = MARK_HLINE
             return
 
