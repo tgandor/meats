@@ -25,6 +25,12 @@ def parse_args():
         action="store_true",
         help="Nie wyświetla powtórzonych SOPInstanceUID w raporcie",
     )
+    parser.add_argument(
+        "--full-paths",
+        "-fp",
+        action="store_true",
+        help="Wyświetla pełne ścieżki do plików zamiast skróconych",
+    )
     return parser.parse_args()
 
 
@@ -59,8 +65,8 @@ def get_transfer_syntax_info(ds):
 
 
 def analyze_dicoms(file_paths):
-    """Wczytuje pliki DICOM i grupuje je według SeriesInstanceUID."""
-    series_data = defaultdict(list)
+    """Wczytuje pliki DICOM i grupuje je według StudyInstanceUID i SeriesInstanceUID."""
+    study_data = defaultdict(lambda: defaultdict(list))
     first_seen_sop_paths = {}
     repeated_sop_paths = []
     skipped_files = 0
@@ -70,9 +76,9 @@ def analyze_dicoms(file_paths):
             # Wczytujemy nagłówek i tagi (stop_before_pixels=True przyspiesza działanie)
             ds = pydicom.dcmread(file_path, stop_before_pixels=True, force=False)
 
-            # Weryfikacja czy plik ma SeriesInstanceUID
+            study_uid = getattr(ds, "StudyInstanceUID", "Brak_StudyInstanceUID")
             series_uid = getattr(ds, "SeriesInstanceUID", "Brak_SeriesInstanceUID")
-            series_data[series_uid].append(ds)
+            study_data[study_uid][series_uid].append(ds)
 
             sop_instance_uid = getattr(ds, "SOPInstanceUID", None)
             if sop_instance_uid:
@@ -91,7 +97,7 @@ def analyze_dicoms(file_paths):
             skipped_files += 1
             continue
 
-    return series_data, skipped_files, repeated_sop_paths, first_seen_sop_paths
+    return study_data, skipped_files, repeated_sop_paths, first_seen_sop_paths
 
 
 def calculate_bbox(ipp_list):
@@ -110,83 +116,113 @@ def calculate_bbox(ipp_list):
     }
 
 
-def print_report(series_data, skipped_files, repeated_sop_paths):
+def _shorten_path(dataset: pydicom.Dataset, full_paths=False):
+    """Skraca ścieżkę do pliku, jeśli jest zbyt długa."""
+    if full_paths:
+        return dataset.filename
+    name = dataset.filename
+    study_uid = getattr(dataset, "StudyInstanceUID", None)
+    if study_uid and study_uid in name:
+        name = name.replace(study_uid, "<study>")
+    series_uid = getattr(dataset, "SeriesInstanceUID", None)
+    if series_uid and series_uid in name:
+        name = name.replace(series_uid, "<ser>")
+    return name
+
+
+def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False):
     """Wyświetla sformatowane podsumowanie w konsoli."""
+    total_studies = len(study_data)
+    total_series = sum(len(series) for series in study_data.values())
     print("=" * 80)
     print(f" PODSUMOWANIE ANALIZY DICOM")
-    print(f" Znaleziono unikalnych serii: {len(series_data)}")
+    print(f" Znaleziono badań: {total_studies}")
+    print(f" Znaleziono unikalnych serii: {total_series}")
     print(f" Pominięto plików (nie-DICOM lub błędy): {skipped_files}")
     print(f" Powtórzone SOPInstanceUID: {len(repeated_sop_paths)}")
     print("=" * 80)
 
-    for idx, (series_uid, datasets) in enumerate(series_data.items(), 1):
-        sample = datasets[0]  # Metadane reprezentatywne dla serii
+    global_series_idx = 0
+    for study_idx, (study_uid, series_data) in enumerate(study_data.items(), 1):
+        study_sample = next(iter(series_data.values()))[0]
+        patient_id = getattr(study_sample, "PatientID", "N/A")
+        study_date = getattr(study_sample, "StudyDate", "N/A")
+        study_description = getattr(study_sample, "StudyDescription", "N/A")
 
-        # --- Tagi Badania (Study) ---
-        patient_id = getattr(sample, "PatientID", "N/A")
-        study_date = getattr(sample, "StudyDate", "N/A")
-        study_description = getattr(sample, "StudyDescription", "N/A")
-        modality = getattr(sample, "Modality", "N/A")
-        series_description = getattr(sample, "SeriesDescription", "N/A")
-        series_number = getattr(sample, "SeriesNumber", "N/A")
+        print(f"\n[BADANIE {study_idx}/{total_studies}] UID: {study_uid}")
+        print(
+            f"  ID Pacjenta: {patient_id} | Data: {study_date} | "
+            f"Opis: {study_description}"
+        )
 
-        # --- Transfer Syntax ---
-        ts_info = get_transfer_syntax_info(sample)
+        for series_idx, (series_uid, datasets) in enumerate(series_data.items(), 1):
+            global_series_idx += 1
+            sample = datasets[0]  # Metadane reprezentatywne dla serii
+            modality = getattr(sample, "Modality", "N/A")
+            series_description = getattr(sample, "SeriesDescription", "N/A")
+            series_number = getattr(sample, "SeriesNumber", "N/A")
 
-        # --- Pixel Spacing ---
-        pixel_spacing = getattr(sample, "PixelSpacing", None)
-        slice_thickness = getattr(sample, "SliceThickness", None)
-        if pixel_spacing:
-            spacing_str = f"Row: {pixel_spacing[0]} mm, Col: {pixel_spacing[1]} mm"
-            if slice_thickness:
-                spacing_str += f" (Grubość plastra: {slice_thickness} mm)"
-        else:
-            spacing_str = "Brak (PixelSpacing nieobecne)"
+            # --- Transfer Syntax ---
+            ts_info = get_transfer_syntax_info(sample)
 
-        # --- Rozmiar Rastrowy (Rozdzielczość) ---
-        rows = getattr(sample, "Rows", "N/A")
-        cols = getattr(sample, "Columns", "N/A")
-        num_frames = len(datasets)
-        raster_size_str = f"{cols} x {rows} px (Liczba plików/plastrów: {num_frames})"
+            # --- Pixel Spacing ---
+            pixel_spacing = getattr(sample, "PixelSpacing", None)
+            slice_thickness = getattr(sample, "SliceThickness", None)
+            if pixel_spacing:
+                spacing_str = f"Row: {pixel_spacing[0]} mm, Col: {pixel_spacing[1]} mm"
+                if slice_thickness:
+                    spacing_str += f" (Grubość plastra: {slice_thickness} mm)"
+            else:
+                spacing_str = "Brak (PixelSpacing nieobecne)"
 
-        # --- Rozmiar Fizyczny & Bounding Box Image Position Patient (IPP) ---
-        ipp_list = []
-        for ds in datasets:
-            ipp = getattr(ds, "ImagePositionPatient", None)
-            if ipp is not None and len(ipp) == 3:
-                ipp_list.append([float(x) for x in ipp])
-
-        bbox = calculate_bbox(ipp_list)
-
-        # Obliczanie fizycznych wymiarów pojedynczej macierzy (2D)
-        if pixel_spacing and rows != "N/A" and cols != "N/A":
-            phys_width = float(cols) * float(pixel_spacing[1])
-            phys_height = float(rows) * float(pixel_spacing[0])
-            phys_size_2d_str = (
-                f"{phys_width:.2f} mm x {phys_height:.2f} mm (pojedynczy plaster)"
+            # --- Rozmiar Rastrowy (Rozdzielczość) ---
+            rows = getattr(sample, "Rows", "N/A")
+            cols = getattr(sample, "Columns", "N/A")
+            num_frames = len(datasets)
+            raster_size_str = (
+                f"{cols} x {rows} px (Liczba plików/plastrów: {num_frames})"
             )
-        else:
-            phys_size_2d_str = "Nie można obliczyć"
-        # fmt: off
-        # Wydruk sekcji dla serii
-        print(f"\n[SERIA {idx}/{len(series_data)}] UID: {series_uid}")
-        print(f"  ├── Liczba plików w serii : {len(datasets)}")
-        print(f"  ├── Pierwszy plik w serii : {datasets[0].filename}")
-        print(f"  ├── Modality / Opis Serii : {modality} | Seria #{series_number}: {series_description}")
-        print(f"  ├── Tagi Badania (Study)  : ID Pacjenta: {patient_id} | Data: {study_date} | Opis: {study_description}")
-        print(f"  ├── Transfer Syntax       : {ts_info}")
-        print(f"  ├── Pixel Spacing         : {spacing_str}")
-        print(f"  ├── Rozmiar Rastrowy      : {raster_size_str}")
-        print(f"  ├── Rozmiar Fizyczny (2D) : {phys_size_2d_str}")
 
-        if bbox:
-            print(f"  └── Bounding Box (IPP)    :")
-            print(f"      ├── Min (X, Y, Z)     : ({bbox['min'][0]:.2f}, {bbox['min'][1]:.2f}, {bbox['min'][2]:.2f}) mm")
-            print(f"      ├── Max (X, Y, Z)     : ({bbox['max'][0]:.2f}, {bbox['max'][1]:.2f}, {bbox['max'][2]:.2f}) mm")
-            print(f"      └── Zakres (dx,dy,dz) : ({bbox['extent'][0]:.2f}, {bbox['extent'][1]:.2f}, {bbox['extent'][2]:.2f}) mm")
-        else:
-            print(f"  └── Bounding Box (IPP)    : Brak tagów ImagePositionPatient w serii")
-        # fmt: on
+            # --- Rozmiar Fizyczny & Bounding Box Image Position Patient (IPP) ---
+            ipp_list = []
+            for ds in datasets:
+                ipp = getattr(ds, "ImagePositionPatient", None)
+                if ipp is not None and len(ipp) == 3:
+                    ipp_list.append([float(x) for x in ipp])
+
+            bbox = calculate_bbox(ipp_list)
+
+            # Obliczanie fizycznych wymiarów pojedynczej macierzy (2D)
+            if pixel_spacing and rows != "N/A" and cols != "N/A":
+                phys_width = float(cols) * float(pixel_spacing[1])
+                phys_height = float(rows) * float(pixel_spacing[0])
+                phys_size_2d_str = (
+                    f"{phys_width:.2f} mm x {phys_height:.2f} mm "
+                    "(pojedynczy plaster)"
+                )
+            else:
+                phys_size_2d_str = "Nie można obliczyć"
+            # fmt: off
+            print(
+                f"\n[SERIA {series_idx}/{len(series_data)} "
+                f"({global_series_idx}/{total_series})] UID: {series_uid}"
+            )
+            print(f"  ├── Liczba plików w serii : {len(datasets)}")
+            print(f"  ├── Np. {_shorten_path(datasets[0], full_paths)}")
+            print(f"  ├── Modality / Opis Serii : {modality} | Seria #{series_number}: {series_description}")
+            print(f"  ├── Transfer Syntax       : {ts_info}")
+            print(f"  ├── Pixel Spacing         : {spacing_str}")
+            print(f"  ├── Rozmiar Rastrowy      : {raster_size_str}")
+            print(f"  ├── Rozmiar Fizyczny (2D) : {phys_size_2d_str}")
+
+            if bbox:
+                print(f"  └── Bounding Box (IPP)    :")
+                print(f"      ├── Min (X, Y, Z)     : ({bbox['min'][0]:.2f}, {bbox['min'][1]:.2f}, {bbox['min'][2]:.2f}) mm")
+                print(f"      ├── Max (X, Y, Z)     : ({bbox['max'][0]:.2f}, {bbox['max'][1]:.2f}, {bbox['max'][2]:.2f}) mm")
+                print(f"      └── Zakres (dx,dy,dz) : ({bbox['extent'][0]:.2f}, {bbox['extent'][1]:.2f}, {bbox['extent'][2]:.2f}) mm")
+            else:
+                print(f"  └── Bounding Box (IPP)    : Brak tagów ImagePositionPatient w serii")
+            # fmt: on
 
     if repeated_sop_paths:
         print("\nPOWTÓRZONE SOPInstanceUID (bieżąca ścieżka -> pierwsza ścieżka):")
@@ -205,16 +241,19 @@ def main():
         sys.exit(1)
 
     print(f"Skanowanie {len(files)} plików...")
-    series_data, skipped_files, repeated_sop_paths, first_seen_sop_paths = (
+    study_data, skipped_files, repeated_sop_paths, first_seen_sop_paths = (
         analyze_dicoms(files)
     )
 
-    if not series_data:
+    if not study_data:
         print("Nie udało się odczytać prawidłowych plików DICOM.")
         sys.exit(1)
 
     print_report(
-        series_data, skipped_files, [] if args.no_repeats else repeated_sop_paths
+        study_data,
+        skipped_files,
+        [] if args.no_repeats else repeated_sop_paths,
+        args.full_paths,
     )
 
     if args.unique:
