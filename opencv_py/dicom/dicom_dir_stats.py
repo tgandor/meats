@@ -100,7 +100,14 @@ def analyze_dicoms(file_paths):
     return study_data, skipped_files, repeated_sop_paths, first_seen_sop_paths
 
 
-def calculate_bbox(ipp_list):
+def _fmt(x, decimals=3):
+    """Formatuje wartość do wyświetlenia w raporcie."""
+    if isinstance(x, (list, tuple)):
+        return ", ".join(f"{v:.{decimals}f}".rstrip("0").rstrip(".") for v in x)
+    return f"{x:.{decimals}f}".rstrip("0").rstrip(".")
+
+
+def calculate_ipps(ipp_list):
     """Oblicza Bounding Box (min/max X, Y, Z) z listy pozycji IPP."""
     if not ipp_list:
         return None
@@ -108,11 +115,24 @@ def calculate_bbox(ipp_list):
     xs = [ipp[0] for ipp in ipp_list]
     ys = [ipp[1] for ipp in ipp_list]
     zs = [ipp[2] for ipp in ipp_list]
-
+    maxZ, minZ = max(zs), min(zs)
+    unique_zs = sorted(set(zs))
+    if len(unique_zs) != len(zs):
+        print("[OSTRZEŻENIE] Występują powtarzające się wartości Z w serii")
+    for z1, z2, z3 in zip(unique_zs, unique_zs[1:], unique_zs[2:]):
+        gap1 = z2 - z1
+        gap2 = z3 - z2
+        if abs(gap1 - gap2) > 1e-2:  # Tolerancja 0.01 mm
+            print(
+                f"[OSTRZEŻENIE] Nierównomierne odstępy między plastrami w osi Z: "
+                f"{gap1:.3f} mm vs {gap2:.3f} mm"
+            )
+    z_range = maxZ - minZ
+    z_gap = z_range / (len(unique_zs) - 1) if len(unique_zs) > 1 else 0
     return {
-        "min": (min(xs), min(ys), min(zs)),
-        "max": (max(xs), max(ys), max(zs)),
-        "extent": (max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)),
+        "x": _fmt(minX) if (minX := min(xs)) == (maxX := max(xs)) else f"{_fmt(minX)} ~ {_fmt(maxX)} ({_fmt(maxX-minX)} mm)",
+        "y": _fmt(minY) if (minY := min(ys)) == (maxY := max(ys)) else f"{_fmt(minY)} ~ {_fmt(maxY)} ({_fmt(maxY-minY)} mm)",
+        "z": _fmt(minZ) if minZ == maxZ else f"{_fmt(minZ)} ~ {_fmt(maxZ)} ({_fmt(z_range)} mm, gap: {_fmt(z_gap)} mm)",
     }
 
 
@@ -128,13 +148,6 @@ def _shorten_path(dataset: pydicom.Dataset, full_paths=False):
     if series_uid and series_uid in name:
         name = name.replace(series_uid, "<ser>")
     return name
-
-
-def _fmt(x, decimals=3):
-    """Formatuje wartość do wyświetlenia w raporcie."""
-    if isinstance(x, (list, tuple)):
-        return ", ".join(f"{v:.{decimals}f}".rstrip("0").rstrip(".") for v in x)
-    return f"{x:.{decimals}f}".rstrip("0").rstrip(".")
 
 
 def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False):
@@ -203,7 +216,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
                 if ipp is not None and len(ipp) == 3:
                     ipp_list.append([float(x) for x in ipp])
 
-            bbox = calculate_bbox(ipp_list)
+            bbox = calculate_ipps(ipp_list)
 
             # Obliczanie fizycznych wymiarów pojedynczej macierzy (2D)
             if pixel_spacing and rows != "N/A" and cols != "N/A":
@@ -229,10 +242,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             print(f"  ├── Rozmiar Fizyczny (2D) : {phys_size_2d_str}")
 
             if bbox:
-                print(f"  └── Bounding Box (IPP)    :")
-                print(f"      ├── Min (X, Y, Z)     : ({_fmt(bbox['min'][0])}, {_fmt(bbox['min'][1])}, {_fmt(bbox['min'][2])}) mm")
-                print(f"      ├── Max (X, Y, Z)     : ({_fmt(bbox['max'][0])}, {_fmt(bbox['max'][1])}, {_fmt(bbox['max'][2])}) mm")
-                print(f"      └── Zakres (dx,dy,dz) : ({_fmt(bbox['extent'][0])}, {_fmt(bbox['extent'][1])}, {_fmt(bbox['extent'][2])}) mm")
+                print(f"  └── Bounding Box (IPP)    : X: {bbox['x']}, Y: {bbox['y']}, Z: {bbox['z']}")
             else:
                 print(f"  └── Bounding Box (IPP)    : Brak tagów ImagePositionPatient w serii")
             # fmt: on
