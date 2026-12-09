@@ -130,6 +130,13 @@ def _shorten_path(dataset: pydicom.Dataset, full_paths=False):
     return name
 
 
+def _fmt(x, decimals=3):
+    """Formatuje wartość do wyświetlenia w raporcie."""
+    if isinstance(x, (list, tuple)):
+        return ", ".join(f"{v:.{decimals}f}".rstrip("0").rstrip(".") for v in x)
+    return f"{x:.{decimals}f}".rstrip("0").rstrip(".")
+
+
 def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False):
     """Wyświetla sformatowane podsumowanie w konsoli."""
     total_studies = len(study_data)
@@ -157,7 +164,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
 
         for series_idx, (series_uid, datasets) in enumerate(series_data.items(), 1):
             global_series_idx += 1
-            sample = datasets[0]  # Metadane reprezentatywne dla serii
+            sample: pydicom.Dataset = datasets[0]  # Metadane reprezentatywne dla serii
             modality = getattr(sample, "Modality", "N/A")
             series_description = getattr(sample, "SeriesDescription", "N/A")
             series_number = getattr(sample, "SeriesNumber", "N/A")
@@ -168,12 +175,18 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             # --- Pixel Spacing ---
             pixel_spacing = getattr(sample, "PixelSpacing", None)
             slice_thickness = getattr(sample, "SliceThickness", None)
+            slice_spacing = getattr(sample, "SpacingBetweenSlices", None)
             if pixel_spacing:
-                spacing_str = f"Row: {pixel_spacing[0]} mm, Col: {pixel_spacing[1]} mm"
+                spacing_str = f"Row: {_fmt(pixel_spacing[0])} mm, Col: {_fmt(pixel_spacing[1])} mm"
                 if slice_thickness:
-                    spacing_str += f" (Grubość plastra: {slice_thickness} mm)"
+                    spacing_str += f" (Grubość plastra: {_fmt(slice_thickness)} mm)"
+                if slice_spacing:
+                    spacing_str += f" (Spacing: {_fmt(slice_spacing)} mm)"
+                else:
+                    spacing_str += " (Spacing: Brak)"
             else:
                 spacing_str = "Brak (PixelSpacing nieobecne)"
+
 
             # --- Rozmiar Rastrowy (Rozdzielczość) ---
             rows = getattr(sample, "Rows", "N/A")
@@ -197,7 +210,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
                 phys_width = float(cols) * float(pixel_spacing[1])
                 phys_height = float(rows) * float(pixel_spacing[0])
                 phys_size_2d_str = (
-                    f"{phys_width:.2f} mm x {phys_height:.2f} mm "
+                    f"{_fmt(phys_width)} mm x {_fmt(phys_height)} mm "
                     "(pojedynczy plaster)"
                 )
             else:
@@ -217,19 +230,18 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
 
             if bbox:
                 print(f"  └── Bounding Box (IPP)    :")
-                print(f"      ├── Min (X, Y, Z)     : ({bbox['min'][0]:.2f}, {bbox['min'][1]:.2f}, {bbox['min'][2]:.2f}) mm")
-                print(f"      ├── Max (X, Y, Z)     : ({bbox['max'][0]:.2f}, {bbox['max'][1]:.2f}, {bbox['max'][2]:.2f}) mm")
-                print(f"      └── Zakres (dx,dy,dz) : ({bbox['extent'][0]:.2f}, {bbox['extent'][1]:.2f}, {bbox['extent'][2]:.2f}) mm")
+                print(f"      ├── Min (X, Y, Z)     : ({_fmt(bbox['min'][0])}, {_fmt(bbox['min'][1])}, {_fmt(bbox['min'][2])}) mm")
+                print(f"      ├── Max (X, Y, Z)     : ({_fmt(bbox['max'][0])}, {_fmt(bbox['max'][1])}, {_fmt(bbox['max'][2])}) mm")
+                print(f"      └── Zakres (dx,dy,dz) : ({_fmt(bbox['extent'][0])}, {_fmt(bbox['extent'][1])}, {_fmt(bbox['extent'][2])}) mm")
             else:
                 print(f"  └── Bounding Box (IPP)    : Brak tagów ImagePositionPatient w serii")
             # fmt: on
+        print("\n" + "=" * 80)
 
     if repeated_sop_paths:
         print("\nPOWTÓRZONE SOPInstanceUID (bieżąca ścieżka -> pierwsza ścieżka):")
         for sop_instance_uid, current_path, first_seen_path in repeated_sop_paths:
             print(f"  {sop_instance_uid}:\n    {current_path} -> {first_seen_path}")
-
-    print("\n" + "=" * 80)
 
 
 def main():
