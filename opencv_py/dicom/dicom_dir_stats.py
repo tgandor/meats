@@ -143,9 +143,21 @@ def calculate_ipps(ipp_list):
     z_range = maxZ - minZ
     z_gap = z_range / (len(unique_zs) - 1) if len(unique_zs) > 1 else 0
     return {
-        "x": _fmt(minX) if (minX := min(xs)) == (maxX := max(xs)) else f"{_fmt(minX)} ~ {_fmt(maxX)} ({_fmt(maxX-minX)} mm)",
-        "y": _fmt(minY) if (minY := min(ys)) == (maxY := max(ys)) else f"{_fmt(minY)} ~ {_fmt(maxY)} ({_fmt(maxY-minY)} mm)",
-        "z": _fmt(minZ) if minZ == maxZ else f"{_fmt(minZ)} ~ {_fmt(maxZ)} ({_fmt(z_range)} mm, gap: {_fmt(z_gap)} mm)",
+        "x": (
+            _fmt(minX)
+            if (minX := min(xs)) == (maxX := max(xs))
+            else f"{_fmt(minX)} ~ {_fmt(maxX)} ({_fmt(maxX-minX)} mm)"
+        ),
+        "y": (
+            _fmt(minY)
+            if (minY := min(ys)) == (maxY := max(ys))
+            else f"{_fmt(minY)} ~ {_fmt(maxY)} ({_fmt(maxY-minY)} mm)"
+        ),
+        "z": (
+            _fmt(minZ)
+            if minZ == maxZ
+            else f"{_fmt(minZ)} ~ {_fmt(maxZ)} ({_fmt(z_range)} mm, gap: {_fmt(z_gap)} mm)"
+        ),
         "even_gaps": even_gaps,
     }
 
@@ -162,6 +174,46 @@ def _shorten_path(dataset: pydicom.Dataset, full_paths=False):
     if series_uid and series_uid in name:
         name = name.replace(series_uid, "<ser>")
     return name
+
+
+def _dt(datestr: str):
+    """Konwertuje datę DICOM (YYYYMMDD) na format YYYY-MM-DD."""
+    if len(datestr) != 8:
+        return datestr
+    return f"{datestr[:4]}-{datestr[4:6]}-{datestr[6:]}"
+
+
+def _ts(timestr: str, decimals=1):
+    """Konwertuje czas DICOM (HHMMSS.FFFFFF) na format HH:MM:SS.FFFFFF."""
+    if len(timestr) < 6:
+        return timestr
+    hours = timestr[:2]
+    minutes = timestr[2:4]
+    seconds = timestr[4:6]
+    fractional = timestr[6:] if len(timestr) > 6 else ""
+    if fractional and len(fractional) > 1:
+        fractional = f".{fractional[1:decimals+1]}"
+    return f"{hours}:{minutes}:{seconds}{fractional}"
+
+
+def format_acquisition_time(datasets):
+    """Zwraca pojedynczy czas akwizycji albo zakres czasów w serii."""
+    acquisition_dates_times = []
+    for ds in datasets:
+        acquisition_time = getattr(ds, "AcquisitionTime", None)
+        acquisition_date = getattr(ds, "AcquisitionDate", None)
+        if acquisition_time not in (None, "") and acquisition_date not in (None, ""):
+            acquisition_dates_times.append((acquisition_date, acquisition_time))
+
+    if not acquisition_dates_times:
+        return "Brak"
+
+    unique_times = sorted(set(acquisition_dates_times))
+    if len(unique_times) == 1:
+        return f"{_dt(unique_times[0][0])} {_ts(unique_times[0][1], 1)}"
+    if unique_times[0][0] == unique_times[-1][0]:
+        return f"{_dt(unique_times[0][0])} {_ts(unique_times[0][1], 1)} ~ {_ts(unique_times[-1][1], 1)}"
+    return f"{_dt(unique_times[0][0])} {_ts(unique_times[0][1], 1)} ~ {_dt(unique_times[-1][0])} {_ts(unique_times[-1][1], 1)}"
 
 
 def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False):
@@ -199,7 +251,9 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
         for series_idx, (series_uid, datasets) in enumerate(series_data.items(), 1):
             global_series_idx += 1
             # Metadane reprezentatywne dla serii
-            sample: pydicom.Dataset = min(datasets, key=lambda x: (getattr(x, "InstanceNumber", 0), x.filename))
+            sample: pydicom.Dataset = min(
+                datasets, key=lambda x: (getattr(x, "InstanceNumber", 0), x.filename)
+            )
             modality = getattr(sample, "Modality", "N/A")
             series_description = getattr(sample, "SeriesDescription", "N/A")
             series_number = getattr(sample, "SeriesNumber", "N/A")
@@ -222,12 +276,11 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             else:
                 spacing_str = "Brak (PixelSpacing nieobecne)"
 
-
             # --- Rozmiar Rastrowy (Rozdzielczość) ---
             rows = getattr(sample, "Rows", "N/A")
             cols = getattr(sample, "Columns", "N/A")
             num_frames = len(datasets)
-            total_mb = sum(os.path.getsize(ds.filename) for ds in datasets) / (1024 * 1024)
+            total_mb = sum(os.path.getsize(ds.filename) for ds in datasets) / 2**20
             total_study_mb += total_mb
             raster_size_str = (
                 f"{cols} x {rows} px (Liczba plików/plastrów: {num_frames})"
@@ -261,6 +314,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             print(f"  ├── Liczba plików w serii : {len(datasets)}")
             print(f"  ├── Np. {_shorten_path(datasets[0], full_paths)}")
             print(f"  ├── Modality / Opis Serii : {modality} | Seria #{series_number}: {series_description}")
+            print(f"  ├── Czas akwizycji        : {format_acquisition_time(datasets)}")
             print(f"  ├── Transfer Syntax       : {ts_info}")
             print(f"  ├── Pixel Spacing         : {spacing_str}")
             print(f"  ├── Rozmiar Rastrowy      : {raster_size_str}")
