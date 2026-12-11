@@ -1,9 +1,12 @@
+import argparse
 import os
 import sys
-import argparse
-import pydicom
-from pydicom.errors import InvalidDicomError
 from collections import defaultdict
+from pathlib import Path
+
+import pydicom
+import tqdm
+from pydicom.errors import InvalidDicomError
 
 
 def parse_args():
@@ -30,6 +33,12 @@ def parse_args():
         "-fp",
         action="store_true",
         help="Wyświetla pełne ścieżki do plików zamiast skróconych",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Włącza tryb szczegółowy (debug) dla dodatkowych informacji",
     )
     return parser.parse_args()
 
@@ -71,7 +80,7 @@ def analyze_dicoms(file_paths):
     repeated_sop_paths = []
     skipped_files = 0
 
-    for file_path in file_paths:
+    for file_path in tqdm.tqdm(file_paths, desc="Przetwarzanie plików DICOM"):
         try:
             # Wczytujemy nagłówek i tagi (stop_before_pixels=True przyspiesza działanie)
             ds = pydicom.dcmread(file_path, stop_before_pixels=True, force=False)
@@ -117,22 +126,27 @@ def calculate_ipps(ipp_list):
     zs = [ipp[2] for ipp in ipp_list]
     maxZ, minZ = max(zs), min(zs)
     unique_zs = sorted(set(zs))
+    even_gaps = True
+
     if len(unique_zs) != len(zs):
         print("[OSTRZEŻENIE] Występują powtarzające się wartości Z w serii")
     for z1, z2, z3 in zip(unique_zs, unique_zs[1:], unique_zs[2:]):
         gap1 = z2 - z1
         gap2 = z3 - z2
         if abs(gap1 - gap2) > 1e-2:  # Tolerancja 0.01 mm
-            print(
-                f"[OSTRZEŻENIE] Nierównomierne odstępy między plastrami w osi Z: "
-                f"{gap1:.3f} mm vs {gap2:.3f} mm"
-            )
+            if parse_args().verbose:
+                print(
+                    f"[OSTRZEŻENIE] Nierównomierne odstępy między plastrami w osi Z: "
+                    f"{gap1:.3f} mm vs {gap2:.3f} mm"
+                )
+            even_gaps = False
     z_range = maxZ - minZ
     z_gap = z_range / (len(unique_zs) - 1) if len(unique_zs) > 1 else 0
     return {
         "x": _fmt(minX) if (minX := min(xs)) == (maxX := max(xs)) else f"{_fmt(minX)} ~ {_fmt(maxX)} ({_fmt(maxX-minX)} mm)",
         "y": _fmt(minY) if (minY := min(ys)) == (maxY := max(ys)) else f"{_fmt(minY)} ~ {_fmt(maxY)} ({_fmt(maxY-minY)} mm)",
         "z": _fmt(minZ) if minZ == maxZ else f"{_fmt(minZ)} ~ {_fmt(maxZ)} ({_fmt(z_range)} mm, gap: {_fmt(z_gap)} mm)",
+        "even_gaps": even_gaps,
     }
 
 
@@ -154,6 +168,12 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
     """Wyświetla sformatowane podsumowanie w konsoli."""
     total_studies = len(study_data)
     total_series = sum(len(series) for series in study_data.values())
+    grand_total_mb = 0
+    extra_data = {
+        "uneven_gaps_series": [],
+        "missing_pixel_spacing": [],
+        "missing_ipp": [],
+    }
     print("=" * 80)
     print(f" PODSUMOWANIE ANALIZY DICOM")
     print(f" Znaleziono badań: {total_studies}")
@@ -174,10 +194,12 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             f"  ID Pacjenta: {patient_id} | Data: {study_date} | "
             f"Opis: {study_description}"
         )
+        total_study_mb = 0
 
         for series_idx, (series_uid, datasets) in enumerate(series_data.items(), 1):
             global_series_idx += 1
-            sample: pydicom.Dataset = datasets[0]  # Metadane reprezentatywne dla serii
+            # Metadane reprezentatywne dla serii
+            sample: pydicom.Dataset = min(datasets, key=lambda x: (getattr(x, "InstanceNumber", 0), x.filename))
             modality = getattr(sample, "Modality", "N/A")
             series_description = getattr(sample, "SeriesDescription", "N/A")
             series_number = getattr(sample, "SeriesNumber", "N/A")
@@ -205,9 +227,12 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             rows = getattr(sample, "Rows", "N/A")
             cols = getattr(sample, "Columns", "N/A")
             num_frames = len(datasets)
+            total_mb = sum(os.path.getsize(ds.filename) for ds in datasets) / (1024 * 1024)
+            total_study_mb += total_mb
             raster_size_str = (
                 f"{cols} x {rows} px (Liczba plików/plastrów: {num_frames})"
             )
+            disk_size_str = f"{_fmt(total_mb, 2)} MB, Średni rozmiar pliku: {_fmt(total_mb*1024/num_frames, 1)} KB"
 
             # --- Rozmiar Fizyczny & Bounding Box Image Position Patient (IPP) ---
             ipp_list = []
@@ -240,18 +265,30 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             print(f"  ├── Pixel Spacing         : {spacing_str}")
             print(f"  ├── Rozmiar Rastrowy      : {raster_size_str}")
             print(f"  ├── Rozmiar Fizyczny (2D) : {phys_size_2d_str}")
+            print(f"  ├── Rozmiar na dysku      : {disk_size_str}")
 
             if bbox:
                 print(f"  └── Bounding Box (IPP)    : X: {bbox['x']}, Y: {bbox['y']}, Z: {bbox['z']}")
+                if not bbox["even_gaps"]:
+                    extra_data["uneven_gaps_series"].append(Path(sample.filename).parent)
+                    print(f"  └── [OSTRZEŻENIE] Nierównomierne odstępy między plastrami w osi Z")
             else:
+                extra_data["missing_ipp"].append(Path(sample.filename).parent)
                 print(f"  └── Bounding Box (IPP)    : Brak tagów ImagePositionPatient w serii")
             # fmt: on
+
+        grand_total_mb += total_study_mb
+        print(f"\nŁączny rozmiar badania na dysku: {_fmt(total_study_mb, 2)} MB")
         print("\n" + "=" * 80)
+
+    print(f"\nŁączny rozmiar wszystkich badań na dysku: {_fmt(grand_total_mb, 2)} MB")
 
     if repeated_sop_paths:
         print("\nPOWTÓRZONE SOPInstanceUID (bieżąca ścieżka -> pierwsza ścieżka):")
         for sop_instance_uid, current_path, first_seen_path in repeated_sop_paths:
             print(f"  {sop_instance_uid}:\n    {current_path} -> {first_seen_path}")
+
+    return extra_data
 
 
 def main():
@@ -271,12 +308,27 @@ def main():
         print("Nie udało się odczytać prawidłowych plików DICOM.")
         sys.exit(1)
 
-    print_report(
+    extra_data = print_report(
         study_data,
         skipped_files,
         [] if args.no_repeats else repeated_sop_paths,
         args.full_paths,
     )
+
+    if extra_data["uneven_gaps_series"]:
+        print("\nSERIE Z NIERÓWNOMIERNIE ROZMIESZCZONYMI PLASTRAMI W OSI Z:")
+        for series_uid in extra_data["uneven_gaps_series"]:
+            print(f"  {series_uid}")
+
+    if extra_data["missing_pixel_spacing"]:
+        print("\nSERIE Z BRAKIEM TAGÓW PIXEL SPACING:")
+        for series_uid in extra_data["missing_pixel_spacing"]:
+            print(f"  {series_uid}")
+
+    if extra_data["missing_ipp"]:
+        print("\nSERIE Z BRAKIEM TAGÓW IMAGE POSITION PATIENT (IPP):")
+        for series_uid in extra_data["missing_ipp"]:
+            print(f"  {series_uid}")
 
     if args.unique:
         repeated_sop_uids = {x[0] for x in repeated_sop_paths}
