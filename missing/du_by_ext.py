@@ -2,40 +2,45 @@
 
 import argparse
 import os
-import sys
 from collections import defaultdict, Counter
 
 TOTAL = "Total"  # magic summary key
 
 
 class FileStats:
-    def __init__(self, multi=False):
-        self.multi = multi
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
         self.stats_b = defaultdict(int)
         self.stats_4K = defaultdict(int)
         self.extension_counter = Counter()
         self.counted_files = set()
 
     def _get_ext(self, filepath):
-        if not self.multi:
+        if not self.args.multi:
             return os.path.splitext(filepath)[1].lower()
         filepath = os.path.basename(filepath)
         chunks = filepath.split(".")
-        if chunks[0] == '':
+        if chunks[0] == "":
             # hidden file is not an extension
             chunks.pop(0)
         if len(chunks) <= 1:
             # no extension(s)
-            return ''
+            return ""
         return "." + ".".join(chunks[1:])
 
     def process_file(self, filepath):
-        if filepath in self.counted_files or os.path.islink(filepath):
+        if filepath in self.counted_files or (
+            not self.args.follow_symlinks and os.path.islink(filepath)
+        ):
             return
-        self.counted_files.add(filepath)
+        if os.path.realpath(filepath) in self.counted_files:
+            return
+        if self.args.realpath:
+            filepath = os.path.realpath(filepath)
+        self.counted_files.add(os.path.realpath(filepath))
         ext = self._get_ext(filepath)
         size = os.stat(filepath).st_size
-        blocks = (size + 2 ** 12 - 1) // (2 ** 12)
+        blocks = (size + 2**12 - 1) // (2**12)
         self.stats_b[ext] += size
         self.stats_b[TOTAL] += size
         self.extension_counter[ext] += 1
@@ -102,10 +107,19 @@ def main():
     parser.add_argument(
         "--multi", "-m", action="store_true", help="handle multiple, like .tar.gz"
     )
+    parser.add_argument(
+        "--follow-symlinks", "-L", action="store_true", help="follow symlinks"
+    )
+    parser.add_argument(
+        "--realpath",
+        "-r",
+        action="store_true",
+        help="process real path (its extension), instead of symlink",
+    )
     parser.add_argument("paths", nargs="*", default=["."])
     args = parser.parse_args()
 
-    file_stats = FileStats(args.multi)
+    file_stats = FileStats(args)
 
     for path in args.paths:
         file_stats.process(path)
