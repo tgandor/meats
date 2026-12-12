@@ -238,13 +238,18 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
     for study_idx, (study_uid, series_data) in enumerate(study_data.items(), 1):
         study_sample = next(iter(series_data.values()))[0]
         patient_id = getattr(study_sample, "PatientID", "N/A")
+        patient_name = getattr(study_sample, "PatientName", "N/A")
+        patient_birth_date = getattr(study_sample, "PatientBirthDate", "N/A")
+        patient_sex = getattr(study_sample, "PatientSex", "N/A")
+        patient_age = getattr(study_sample, "PatientAge", "N/A")
         study_date = getattr(study_sample, "StudyDate", "N/A")
         study_description = getattr(study_sample, "StudyDescription", "N/A")
 
         print(f"\n[BADANIE {study_idx}/{total_studies}] UID: {study_uid}")
         print(
-            f"  ID Pacjenta: {patient_id} | Data: {study_date} | "
-            f"Opis: {study_description}"
+            f"  Opis badania: {study_description} | Data: {_dt(study_date)}\n"
+            f"  ID Pacjenta: {patient_id} | Imię i nazwisko: {patient_name}\n"
+            f"  Płeć: {patient_sex} | Data urodzenia: {patient_birth_date} | Wiek: {patient_age}\n"
         )
         total_study_mb = 0
 
