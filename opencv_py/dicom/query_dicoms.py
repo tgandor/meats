@@ -9,11 +9,21 @@ import pydicom
 
 
 def parse_arguments():
-    parser = argparse.ArgumentParser(description='Query DICOM files in a directory.')
-    parser.add_argument('query', type=str, help='tag or keyword to query DICOM files.')
-    parser.add_argument('directory', type=str, help='Path to the directory containing DICOM files.', default=os.getcwd())
-    parser.add_argument('--output', "-o", type=str, help='Output file to save query results.')
-    parser.add_argument('--verbose', "-v", action='store_true', help='Enable verbose output.')
+    parser = argparse.ArgumentParser(description="Query DICOM files in a directory.")
+    parser.add_argument("query", type=str, help="tag or keyword to query DICOM files.")
+    parser.add_argument(
+        "directory",
+        type=str,
+        help="Path to the directory containing DICOM files.",
+        default=os.getcwd(),
+        nargs="?",
+    )
+    parser.add_argument(
+        "--output", "-o", type=str, help="Output file to save query results."
+    )
+    parser.add_argument(
+        "--verbose", "-v", action="store_true", help="Enable verbose output."
+    )
     return parser.parse_args()
 
 
@@ -37,17 +47,22 @@ def main():
     print(f"Found {len(dicom_files)} DICOM files in '{directory}':")
     stats = Counter()
 
-    for dicom_file in dicom_files:
+    for dicom_file in sorted(dicom_files):
         try:
             ds = pydicom.dcmread(dicom_file, stop_before_pixels=True)
             if query in ds:
                 if verbose:
                     print(f"Match found in file: {dicom_file}")
                     print(ds[query])
-                stats[ds[query].value] += 1
+                element = ds[query]
+                value = element.value
+                if element.VM > 1:
+                    value = tuple(value)
+                stats[value] += 1
             else:
                 if verbose:
                     print(f"No match for '{query}' in file: {dicom_file}")
+                stats["No Match"] += 1
         except Exception as e:
             print(f"Error reading DICOM file '{dicom_file}': {e}")
 
