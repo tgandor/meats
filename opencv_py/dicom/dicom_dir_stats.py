@@ -8,6 +8,9 @@ import pydicom
 import tqdm
 from pydicom.errors import InvalidDicomError
 
+EPSILON = 1e-2
+MAX_GROUPS = 5
+
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -116,6 +119,106 @@ def _fmt(x, decimals=3):
     return f"{x:.{decimals}f}".rstrip("0").rstrip(".")
 
 
+def _value_groups(values, epsilon=EPSILON):
+    """Group values whose range stays within epsilon."""
+    groups = []
+    for value in sorted(values):
+        for group in groups:
+            if value - group["representative"] <= epsilon:
+                group["values"].append(value)
+                group["representative"] = sum(group["values"]) / len(group["values"])
+                break
+        else:
+            groups.append({"representative": value, "values": [value]})
+    return groups
+
+
+def _format_group(group):
+    return _fmt(group["representative"])
+
+
+def _format_list(items, total, bracketed=False):
+    rendered = ", ".join(items)
+    if total > MAX_GROUPS:
+        remaining = total - MAX_GROUPS
+        truncated = f"... (+{remaining} grup)"
+        rendered += f", [{truncated}]" if bracketed else f", {truncated}"
+    return rendered
+
+
+def analyze_values(values, epsilon=EPSILON):
+    """Return a consistent value or stats and sequence for varying values."""
+    values = [float(value) for value in values]
+    if not values:
+        return None
+
+    minimum = min(values)
+    maximum = max(values)
+    if maximum - minimum <= epsilon:
+        return {"consistent": True, "value": sum(values) / len(values)}
+
+    groups = _value_groups(values, epsilon)
+    frequency_groups = sorted(
+        groups,
+        key=lambda group: (-len(group["values"]), group["representative"]),
+    )
+    stats = []
+    for group in frequency_groups[:MAX_GROUPS]:
+        stats.append(f"{_format_group(group)} x {len(group['values'])}")
+
+    sequence = []
+    run_value = values[0]
+    run_count = 1
+    for value in values[1:]:
+        if abs(value - run_value) <= epsilon:
+            run_count += 1
+        else:
+            sequence.append(
+                _fmt(run_value) if run_count == 1 else f"{_fmt(run_value)} x{run_count}"
+            )
+            run_value = value
+            run_count = 1
+    sequence.append(
+        _fmt(run_value) if run_count == 1 else f"{_fmt(run_value)} x{run_count}"
+    )
+
+    return {
+        "consistent": False,
+        "minimum": minimum,
+        "maximum": maximum,
+        "stats": _format_list(stats, len(frequency_groups), bracketed=True),
+        "sequence": _format_list(sequence, len(sequence)),
+    }
+
+
+def format_value_branch(label, values):
+    """Format a report branch for a list of slice values."""
+    analysis = analyze_values(values)
+    if analysis is None:
+        return [f"├── {label}: Brak"]
+    if analysis["consistent"]:
+        return [f"├── {label}: {_fmt(analysis['value'])} mm"]
+
+    return [
+        f"├── {label}:",
+        f"│   ├── Wartości: {_fmt(analysis['minimum'])} ~ "
+        f"{_fmt(analysis['maximum'])} mm; {analysis['stats']}",
+        f"│   └── Ciąg [mm]: {analysis['sequence']}",
+    ]
+
+
+def _sort_datasets_by_z(datasets):
+    """Sort datasets by Z, preserving original order for missing positions."""
+
+    def z_key(dataset):
+        ipp = getattr(dataset, "ImagePositionPatient", None)
+        if ipp is not None and len(ipp) == 3:
+            return (0, float(ipp[2]))
+        return (1, 0)
+
+    return sorted(datasets, key=z_key)
+
+
 def calculate_ipps(ipp_list):
     """Oblicza Bounding Box (min/max X, Y, Z) z listy pozycji IPP."""
     if not ipp_list:
@@ -142,6 +245,7 @@ def calculate_ipps(ipp_list):
             even_gaps = False
     z_range = maxZ - minZ
     z_gap = z_range / (len(unique_zs) - 1) if len(unique_zs) > 1 else 0
+    gaps = [z2 - z1 for z1, z2 in zip(unique_zs, unique_zs[1:])]
     return {
         "x": (
             _fmt(minX)
@@ -159,6 +263,7 @@ def calculate_ipps(ipp_list):
             else f"{_fmt(minZ)} ~ {_fmt(maxZ)} ({_fmt(z_range)} mm, gap: {_fmt(z_gap)} mm)"
         ),
         "even_gaps": even_gaps,
+        "gaps": gaps,
     }
 
 
@@ -268,18 +373,22 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
 
             # --- Pixel Spacing ---
             pixel_spacing = getattr(sample, "PixelSpacing", None)
-            slice_thickness = getattr(sample, "SliceThickness", None)
-            slice_spacing = getattr(sample, "SpacingBetweenSlices", None)
             if pixel_spacing:
                 spacing_str = f"Row: {_fmt(pixel_spacing[0])} mm, Col: {_fmt(pixel_spacing[1])} mm"
-                if slice_thickness:
-                    spacing_str += f" (Grubość plastra: {_fmt(slice_thickness)} mm)"
-                if slice_spacing:
-                    spacing_str += f" (Spacing: {_fmt(slice_spacing)} mm)"
-                else:
-                    spacing_str += " (Spacing: Brak)"
             else:
                 spacing_str = "Brak (PixelSpacing nieobecne)"
+
+            z_sorted_datasets = _sort_datasets_by_z(datasets)
+            thickness_values = [
+                float(getattr(ds, "SliceThickness"))
+                for ds in z_sorted_datasets
+                if getattr(ds, "SliceThickness", None) is not None
+            ]
+            spacing_values = [
+                float(getattr(ds, "SpacingBetweenSlices"))
+                for ds in z_sorted_datasets
+                if getattr(ds, "SpacingBetweenSlices", None) is not None
+            ]
 
             # --- Rozmiar Rastrowy (Rozdzielczość) ---
             rows = getattr(sample, "Rows", "N/A")
@@ -300,6 +409,7 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
                     ipp_list.append([float(x) for x in ipp])
 
             bbox = calculate_ipps(ipp_list)
+            gap_values = bbox["gaps"] if bbox else []
 
             # Obliczanie fizycznych wymiarów pojedynczej macierzy (2D)
             if pixel_spacing and rows != "N/A" and cols != "N/A":
@@ -322,6 +432,12 @@ def print_report(study_data, skipped_files, repeated_sop_paths, full_paths=False
             print(f"  ├── Czas akwizycji        : {format_acquisition_time(datasets)}")
             print(f"  ├── Transfer Syntax       : {ts_info}")
             print(f"  ├── Pixel Spacing         : {spacing_str}")
+            for line in format_value_branch("Thickness", thickness_values):
+                print(f"  {line}")
+            for line in format_value_branch("Slice Spacing", spacing_values):
+                print(f"  {line}")
+            for line in format_value_branch("Odstępy", gap_values):
+                print(f"  {line}")
             print(f"  ├── Rozmiar Rastrowy      : {raster_size_str}")
             print(f"  ├── Rozmiar Fizyczny (2D) : {phys_size_2d_str}")
             print(f"  ├── Rozmiar na dysku      : {disk_size_str}")
