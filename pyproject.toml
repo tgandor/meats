@@ -8,7 +8,7 @@ package-mode = false
 
 [tool.poetry.dependencies]
 python = ">=3.11,<4"
-pypdf = "^6.10.0"
+pypdf = ">=6.10,<8.0"
 reportlab = "^4.3.1"
 natsort = "^8.4.0"
 piexif = "^1.1.3"
