@@ -237,6 +237,41 @@
             font-weight: bold;
             color: #1976D2;
         }
+
+        .edit-panel {
+            background-color: #FFF3E0;
+            padding: 15px;
+            border-radius: 5px;
+            border-left: 4px solid #FF9800;
+        }
+
+        .edit-panel[hidden] {
+            display: none;
+        }
+
+        .edit-panel h3 {
+            margin: 0 0 10px 0;
+            font-size: 14px;
+        }
+
+        .edit-panel p {
+            margin: 0 0 12px 0;
+            font-size: 13px;
+        }
+
+        .side-selector {
+            border: 0;
+            padding: 0;
+            margin: 0;
+            display: flex;
+            gap: 15px;
+        }
+
+        .side-selector legend {
+            margin-bottom: 8px;
+            font-weight: bold;
+            font-size: 13px;
+        }
     </style>
 </head>
 <body>
@@ -280,6 +315,18 @@
                 <button id="newGameBtn" onclick="newGame()">New Game</button>
             </div>
 
+            <button id="editBoardBtn" onclick="toggleEditMode()">Edit Board</button>
+
+            <div class="edit-panel" id="editPanel" hidden>
+                <h3>Position Setup</h3>
+                <p>Click a piece, then click any valid empty square to move it.</p>
+                <fieldset class="side-selector">
+                    <legend>Side to move</legend>
+                    <label><input type="radio" name="sideToMove" value="wolf" checked> Wolf</label>
+                    <label><input type="radio" name="sideToMove" value="sheep"> Sheep</label>
+                </fieldset>
+            </div>
+
             <div class="info-panel">
                 <h3>Game Rules</h3>
                 <p><strong>Wolf:</strong> Moves diagonally any distance</p>
@@ -318,6 +365,7 @@
         };
 
         let autoSheep = false;
+        let editMode = false;
 
         const WOLF_MOVES = [
             { dr: -1, dc: -1 },
@@ -591,6 +639,11 @@
         function updateHintBox() {
             const hintBox = document.getElementById('hintBox');
 
+            if (editMode) {
+                hintBox.innerHTML = 'Board editing. Choose the side to move, then finish editing.';
+                return;
+            }
+
             if (!evaluationEnabled) {
                 hintBox.innerHTML = 'Evaluation disabled. Toggle above to enable.';
                 return;
@@ -630,6 +683,41 @@
         }
 
         function handleSquareClick(r, c, e) {
+            if (editMode) {
+                const isWolf = gameState.wolfPos.r === r && gameState.wolfPos.c === c;
+                const sheepIdx = gameState.sheepPos.findIndex(s => s.r === r && s.c === c);
+
+                if (isWolf) {
+                    gameState.selectedPiece = { type: 'wolf' };
+                    updateHighlights();
+                    return;
+                }
+
+                if (sheepIdx >= 0) {
+                    gameState.selectedPiece = { type: 'sheep', idx: sheepIdx };
+                    updateHighlights();
+                    return;
+                }
+
+                if (gameState.selectedPiece && isValidSquare(r, c)) {
+                    const occupied = gameState.sheepPos.some(s => s.r === r && s.c === c)
+                        || (gameState.wolfPos.r === r && gameState.wolfPos.c === c);
+
+                    if (!occupied) {
+                        if (gameState.selectedPiece.type === 'wolf') {
+                            gameState.wolfPos = { r, c };
+                        } else {
+                            gameState.sheepPos[gameState.selectedPiece.idx] = { r, c };
+                        }
+                        gameState.selectedPiece = null;
+                        renderPieces();
+                        updateHighlights();
+                        updateStatus();
+                    }
+                }
+                return;
+            }
+
             if (gameState.gameOver) return;
 
             // Check if clicking on a piece
@@ -711,6 +799,20 @@
 
             if (!gameState.selectedPiece) return;
 
+            if (editMode) {
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    for (let c = 0; c < BOARD_SIZE; c++) {
+                        if (!isValidSquare(r, c)) continue;
+                        const occupied = gameState.sheepPos.some(s => s.r === r && s.c === c)
+                            || (gameState.wolfPos.r === r && gameState.wolfPos.c === c);
+                        if (!occupied) {
+                            document.getElementById(`square-${r}-${c}`).classList.add('highlight');
+                        }
+                    }
+                }
+                return;
+            }
+
             let moves = [];
             if (gameState.selectedPiece.type === 'wolf') {
                 moves = getWolfMoves();
@@ -747,6 +849,15 @@
 
         function updateStatus() {
             const status = document.getElementById('status');
+            document.getElementById('undoBtn').disabled = editMode || gameState.history.length === 0;
+
+            if (editMode) {
+                status.className = 'status';
+                status.textContent = gameState.isWolfTurn
+                    ? '✏️ Editing board — Wolf to move'
+                    : '✏️ Editing board — Sheep to move';
+                return;
+            }
 
             if (gameState.gameOver) {
                 if (gameState.winner === 'wolf') {
@@ -759,8 +870,31 @@
             } else {
                 status.className = 'status';
                 status.textContent = gameState.isWolfTurn ? '🐺 Wolf\'s turn' : '🐑 Sheep\'s turn';
-                document.getElementById('undoBtn').disabled = gameState.history.length === 0;
             }
+        }
+
+        function toggleEditMode() {
+            editMode = !editMode;
+            gameState.selectedPiece = null;
+
+            const editPanel = document.getElementById('editPanel');
+            const editButton = document.getElementById('editBoardBtn');
+            editPanel.hidden = !editMode;
+            editButton.textContent = editMode ? 'Done Editing' : 'Edit Board';
+
+            if (editMode) {
+                gameState.gameOver = false;
+                gameState.winner = null;
+                document.querySelector(`input[name="sideToMove"][value="${gameState.isWolfTurn ? 'wolf' : 'sheep'}"]`).checked = true;
+            } else {
+                gameState.history = [];
+                evaluationCache = { wolf: {}, sheep: {} };
+                checkGameOver();
+            }
+
+            updateHighlights();
+            updateStatus();
+            updateHintBox();
         }
 
         function undo() {
@@ -778,6 +912,7 @@
         }
 
         function newGame() {
+            editMode = false;
             gameState = {
                 wolfPos: { r: 0, c: 1 },
                 sheepPos: [
@@ -793,6 +928,9 @@
                 selectedPiece: null
             };
             evaluationCache = { wolf: {}, sheep: {} };
+            document.getElementById('editPanel').hidden = true;
+            document.getElementById('editBoardBtn').textContent = 'Edit Board';
+            document.querySelector('input[name="sideToMove"][value="wolf"]').checked = true;
             renderPieces();
             updateHighlights();
             updateStatus();
@@ -810,6 +948,17 @@
         document.getElementById('autoSheep').addEventListener('click', function() {
             this.classList.toggle('active');
             autoSheep = !autoSheep;
+        });
+
+        document.querySelectorAll('input[name="sideToMove"]').forEach(input => {
+            input.addEventListener('change', function() {
+                if (!editMode) return;
+                gameState.isWolfTurn = this.value === 'wolf';
+                gameState.selectedPiece = null;
+                updateHighlights();
+                updateStatus();
+                updateHintBox();
+            });
         });
 
         // Initialize
