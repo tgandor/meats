@@ -306,8 +306,11 @@
                 <label for="autoSheep">Auto Play Sheep</label>
             </div>
 
-            <div class="hint-box" id="hintBox">
-                Evaluation disabled. Toggle above to enable.
+            <div class="toggle-group">
+                <div class="toggle-switch" id="autoWolf">
+                    <div class="toggle-slider"></div>
+                </div>
+                <label for="autoWolf">Auto Play Wolf</label>
             </div>
 
             <div class="button-group">
@@ -327,6 +330,10 @@
                 </fieldset>
             </div>
 
+            <div class="hint-box" id="hintBox">
+                Evaluation disabled. Toggle above to enable.
+            </div>
+
             <div class="info-panel">
                 <h3>Game Rules</h3>
                 <p><strong>Wolf:</strong> Moves diagonally any distance</p>
@@ -342,6 +349,246 @@
         const BOARD_SIZE = 8;
         const FILE_NAMES = 'abcdefgh';
         const PSHIFT = 5;
+
+        const WORKER_SOURCE = String.raw`
+            const BOARD_SIZE = 8;
+
+            const WOLF_MOVES = [
+                { dr: -1, dc: -1 },
+                { dr: -1, dc: 1 },
+                { dr: 1, dc: -1 },
+                { dr: 1, dc: 1 }
+            ];
+
+            const SHEEP_MOVES = [
+                { dr: -1, dc: -1 },
+                { dr: -1, dc: 1 }
+            ];
+
+            const cache = { wolf: {}, sheep: {} };
+
+            function isValidSquare(r, c) {
+                return r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE && (r + c) % 2 === 1;
+            }
+
+            function getWolfMoves(position) {
+                const moves = [];
+                for (const move of WOLF_MOVES) {
+                    const r = position.wolfPos.r + move.dr;
+                    const c = position.wolfPos.c + move.dc;
+                    if (!isValidSquare(r, c)) continue;
+                    if (position.sheepPos.some(s => s.r === r && s.c === c)) continue;
+                    moves.push({ r, c });
+                }
+                return moves;
+            }
+
+            function getSheepMoves(position) {
+                const moves = [];
+                for (let sheepIdx = 0; sheepIdx < position.sheepPos.length; sheepIdx++) {
+                    const sheep = position.sheepPos[sheepIdx];
+                    for (const move of SHEEP_MOVES) {
+                        const r = sheep.r + move.dr;
+                        const c = sheep.c + move.dc;
+                        if (!isValidSquare(r, c)) continue;
+                        if (position.wolfPos.r === r && position.wolfPos.c === c) continue;
+                        if (position.sheepPos.some((s, idx) => idx !== sheepIdx && s.r === r && s.c === c)) continue;
+                        moves.push({ sheepIdx, r, c });
+                    }
+                }
+                return moves;
+            }
+
+            function hashPosition(position) {
+                let hash = position.wolfPos.r * 4 + position.wolfPos.c / 2;
+                const sheepHashes = position.sheepPos
+                    .map(s => s.r * 4 + s.c / 2)
+                    .sort((a, b) => a - b);
+                for (const h of sheepHashes) hash = hash * 256 + h;
+                return hash.toString();
+            }
+
+            function applyWolfMove(position, move) {
+                return {
+                    wolfPos: { r: move.r, c: move.c },
+                    sheepPos: position.sheepPos.map(s => ({ r: s.r, c: s.c }))
+                };
+            }
+
+            function applySheepMove(position, move) {
+                const sheepPos = position.sheepPos.map(s => ({ r: s.r, c: s.c }));
+                sheepPos[move.sheepIdx] = { r: move.r, c: move.c };
+                return {
+                    wolfPos: { r: position.wolfPos.r, c: position.wolfPos.c },
+                    sheepPos
+                };
+            }
+
+            function solveWolf(position) {
+                const hash = hashPosition(position);
+                if (cache.wolf[hash] !== undefined) return cache.wolf[hash];
+
+                if (position.wolfPos.r === BOARD_SIZE - 1) {
+                    return cache.wolf[hash] = { winner: 'wolf', distance: 0 };
+                }
+
+                const moves = getWolfMoves(position);
+                if (moves.length === 0) {
+                    return cache.wolf[hash] = { winner: 'sheep', distance: 0 };
+                }
+
+                let winningDistance = Infinity;
+                let losingDistance = -Infinity;
+                for (const move of moves) {
+                    const child = solveSheep(applyWolfMove(position, move));
+                    const distance = child.distance + 1;
+                    if (child.winner === 'wolf') {
+                        winningDistance = Math.min(winningDistance, distance);
+                    } else {
+                        losingDistance = Math.max(losingDistance, distance);
+                    }
+                }
+
+                if (winningDistance !== Infinity) {
+                    return cache.wolf[hash] = { winner: 'wolf', distance: winningDistance };
+                }
+                return cache.wolf[hash] = { winner: 'sheep', distance: losingDistance };
+            }
+
+            function solveSheep(position) {
+                const hash = hashPosition(position);
+                if (cache.sheep[hash] !== undefined) return cache.sheep[hash];
+
+                if (position.wolfPos.r === BOARD_SIZE - 1) {
+                    return cache.sheep[hash] = { winner: 'wolf', distance: 0 };
+                }
+
+                const maxSheepRow = Math.max(...position.sheepPos.map(s => s.r));
+                if (maxSheepRow <= position.wolfPos.r) {
+                    return cache.sheep[hash] = { winner: 'wolf', distance: 0 };
+                }
+
+                const moves = getSheepMoves(position);
+                if (moves.length === 0) {
+                    return cache.sheep[hash] = { winner: 'wolf', distance: 0 };
+                }
+
+                let winningDistance = Infinity;
+                let losingDistance = -Infinity;
+                for (const move of moves) {
+                    const child = solveWolf(applySheepMove(position, move));
+                    const distance = child.distance + 1;
+                    if (child.winner === 'sheep') {
+                        winningDistance = Math.min(winningDistance, distance);
+                    } else {
+                        losingDistance = Math.max(losingDistance, distance);
+                    }
+                }
+
+                if (winningDistance !== Infinity) {
+                    return cache.sheep[hash] = { winner: 'sheep', distance: winningDistance };
+                }
+                return cache.sheep[hash] = { winner: 'wolf', distance: losingDistance };
+            }
+
+            function getOptimalMoves(position, side) {
+                const candidates = side === 'wolf'
+                    ? getWolfMoves(position).map(move => ({ type: 'wolf', r: move.r, c: move.c }))
+                    : getSheepMoves(position).map(move => ({
+                        type: 'sheep',
+                        sheepIdx: move.sheepIdx,
+                        r: move.r,
+                        c: move.c
+                    }));
+
+                const winning = [];
+                for (const move of candidates) {
+                    const next = move.type === 'wolf'
+                        ? applyWolfMove(position, move)
+                        : applySheepMove(position, move);
+                    const child = move.type === 'wolf'
+                        ? solveSheep(next)
+                        : solveWolf(next);
+                    if (child.winner === side) {
+                        winning.push({ move, distance: child.distance + 1 });
+                    }
+                }
+
+                const bestDistance = Math.min(...winning.map(item => item.distance));
+                return winning
+                    .filter(item => item.distance === bestDistance)
+                    .map(item => item.move);
+            }
+
+            function staticHeuristicScore(position, move, side) {
+                const next = side === 'wolf'
+                    ? applyWolfMove(position, move)
+                    : applySheepMove(position, move);
+
+                if (side === 'wolf') {
+                    return next.wolfPos.r * 1000
+                        + getWolfMoves(next).length * 20
+                        - getSheepMoves(next).length * 5;
+                }
+
+                return -getWolfMoves(next).length * 1000
+                    + getSheepMoves(next).length * 10
+                    - next.wolfPos.r * 20
+                    + move.sheepIdx * 2;
+            }
+
+            function getHeuristicMove(position, side) {
+                const candidates = side === 'wolf'
+                    ? getWolfMoves(position).map(move => ({ type: 'wolf', r: move.r, c: move.c }))
+                    : getSheepMoves(position).map(move => ({
+                        type: 'sheep',
+                        sheepIdx: move.sheepIdx,
+                        r: move.r,
+                        c: move.c
+                    }));
+
+                const losing = [];
+                for (const move of candidates) {
+                    const next = move.type === 'wolf'
+                        ? applyWolfMove(position, move)
+                        : applySheepMove(position, move);
+                    const child = move.type === 'wolf'
+                        ? solveSheep(next)
+                        : solveWolf(next);
+                    if (child.winner !== side) {
+                        losing.push({
+                            move,
+                            distance: child.distance + 1,
+                            score: staticHeuristicScore(position, move, side)
+                        });
+                    }
+                }
+
+                if (losing.length === 0) return null;
+                const longest = Math.max(...losing.map(item => item.distance));
+                const tied = losing.filter(item => item.distance === longest);
+                tied.sort((a, b) => b.score - a.score);
+                return tied[0].move;
+            }
+
+            self.onmessage = function(event) {
+                const { requestId, position } = event.data;
+                const side = position.isWolfTurn ? 'wolf' : 'sheep';
+                const result = side === 'wolf'
+                    ? solveWolf(position)
+                    : solveSheep(position);
+                const winning = result.winner === side;
+
+                self.postMessage({
+                    type: 'result',
+                    requestId,
+                    winner: result.winner,
+                    distance: result.distance,
+                    optimalMoves: winning ? getOptimalMoves(position, side) : [],
+                    heuristicMove: winning ? null : getHeuristicMove(position, side)
+                });
+            };
+        `;
 
         let gameState = {
             wolfPos: { r: 0, c: 1 },
@@ -359,13 +606,14 @@
         };
 
         let evaluationEnabled = false;
-        let evaluationCache = {
-            wolf: {},
-            sheep: {}
-        };
-
         let autoSheep = false;
+        let autoWolf = false;
         let editMode = false;
+        let evaluationWorker = null;
+        let evaluationRequestId = 0;
+        let evaluationResult = null;
+        let evaluationInProgress = false;
+        let evaluationError = null;
 
         const WOLF_MOVES = [
             { dr: -1, dc: -1 },
@@ -528,112 +776,105 @@
             return hash.toString();
         }
 
-        function evaluateWolf() {
-            const hash = hashPosition();
-            if (evaluationCache.wolf[hash] !== undefined) {
-                return evaluationCache.wolf[hash];
-            }
-
-            const wolfMoves = getWolfMoves();
-
-            // If wolf has no moves, sheep win
-            if (wolfMoves.length === 0) {
-                return evaluationCache.wolf[hash] = false; // Wolf loses
-            }
-
-            // If wolf reached bottom, wolf wins
-            if (gameState.wolfPos.r === BOARD_SIZE - 1) {
-                return evaluationCache.wolf[hash] = true;
-            }
-
-            // Try each wolf move
-            for (const move of wolfMoves) {
-                const oldPos = gameState.wolfPos;
-                gameState.wolfPos = { r: move.r, c: move.c };
-
-                const sheepEval = evaluateSheep();
-
-                gameState.wolfPos = oldPos;
-
-                if (sheepEval === false) {
-                    return evaluationCache.wolf[hash] = true;
-                }
-            }
-
-            return evaluationCache.wolf[hash] = false;
+        function evaluationNeeded() {
+            return !editMode && !gameState.gameOver
+                && (evaluationEnabled || autoSheep || autoWolf);
         }
 
-        function evaluateSheep() {
-            const hash = hashPosition();
-            if (evaluationCache.sheep[hash] !== undefined) {
-                return evaluationCache.sheep[hash];
-            }
+        function createEvaluationWorker() {
+            const blob = new Blob([WORKER_SOURCE], { type: 'application/javascript' });
+            const workerUrl = URL.createObjectURL(blob);
+            evaluationWorker = new Worker(workerUrl);
+            URL.revokeObjectURL(workerUrl);
 
-            // If wolf reached bottom or all sheep are below wolf, wolf wins
-            if (gameState.wolfPos.r === BOARD_SIZE - 1) {
-                return evaluationCache.sheep[hash] = false;
-            }
+            evaluationWorker.onmessage = function(event) {
+                const data = event.data;
+                if (data.requestId !== evaluationRequestId) return;
 
-            const maxSheepRow = Math.max(...gameState.sheepPos.map(s => s.r));
-            if (maxSheepRow <= gameState.wolfPos.r) {
-                return evaluationCache.sheep[hash] = false;
-            }
+                evaluationInProgress = false;
+                evaluationError = null;
+                evaluationResult = data;
+                updateHintBox();
+                maybeAutoPlay();
+            };
 
-            const sheepMoves = getSheepMoves();
-
-            // Try each sheep move
-            for (const move of sheepMoves) {
-                const oldPos = gameState.sheepPos[move.sheepIdx];
-                gameState.sheepPos[move.sheepIdx] = { r: move.r, c: move.c };
-
-                const wolfEval = evaluateWolf();
-
-                gameState.sheepPos[move.sheepIdx] = oldPos;
-
-                if (wolfEval === false) {
-                    return evaluationCache.sheep[hash] = true;
-                }
-            }
-
-            return evaluationCache.sheep[hash] = false;
+            evaluationWorker.onerror = function(event) {
+                if (evaluationWorker !== this) return;
+                evaluationInProgress = false;
+                evaluationError = event.message || 'Evaluation worker failed';
+                evaluationResult = null;
+                evaluationWorker = null;
+                updateHintBox();
+            };
         }
 
-        function getOptimalMove() {
-            if (gameState.isWolfTurn) {
-                const wolfMoves = getWolfMoves();
-
-                for (const move of wolfMoves) {
-                    const oldPos = gameState.wolfPos;
-                    gameState.wolfPos = { r: move.r, c: move.c };
-
-                    const sheepEval = evaluateSheep();
-
-                    gameState.wolfPos = oldPos;
-
-                    if (sheepEval === false) {
-                        return { type: 'wolf', r: move.r, c: move.c };
-                    }
-                }
-
-                return wolfMoves.length > 0 ? { type: 'wolf', r: wolfMoves[0].r, c: wolfMoves[0].c } : null;
-            } else {
-                const sheepMoves = getSheepMoves();
-
-                for (const move of sheepMoves) {
-                    const oldPos = gameState.sheepPos[move.sheepIdx];
-                    gameState.sheepPos[move.sheepIdx] = { r: move.r, c: move.c };
-
-                    const wolfEval = evaluateWolf();
-
-                    gameState.sheepPos[move.sheepIdx] = oldPos;
-
-                    if (wolfEval === false) {
-                        return { type: 'sheep', sheepIdx: move.sheepIdx, r: move.r, c: move.c };
-                    }
-                }
-
-                return sheepMoves.length > 0 ? { type: 'sheep', sheepIdx: sheepMoves[0].sheepIdx, r: sheepMoves[0].r, c: sheepMoves[0].c } : null;
+        function requestEvaluation() {
+            if (!evaluationNeeded()) {
+                evaluationInProgress = false;
+                evaluationResult = null;
+                updateHintBox();
+                return;
             }
+
+            if (!evaluationWorker) createEvaluationWorker();
+
+            evaluationInProgress = true;
+            evaluationError = null;
+            evaluationResult = null;
+            updateHintBox();
+
+            evaluationWorker.postMessage({
+                requestId: evaluationRequestId,
+                position: {
+                    wolfPos: { r: gameState.wolfPos.r, c: gameState.wolfPos.c },
+                    sheepPos: gameState.sheepPos.map(s => ({ r: s.r, c: s.c })),
+                    isWolfTurn: gameState.isWolfTurn
+                }
+            });
+        }
+
+        function resetEvaluation() {
+            evaluationRequestId++;
+            evaluationInProgress = false;
+            evaluationError = null;
+            evaluationResult = null;
+
+            if (evaluationWorker) {
+                evaluationWorker.terminate();
+                evaluationWorker = null;
+            }
+
+            requestEvaluation();
+        }
+
+        function formatMove(move) {
+            if (!move) return '';
+            if (move.type === 'wolf') {
+                return `Wolf to ${squareName(move.r, move.c)}`;
+            }
+            return `Sheep ${move.sheepIdx} to ${squareName(move.r, move.c)}`;
+        }
+
+        function formatMoveList(moves) {
+            return moves.map(formatMove).join(', ');
+        }
+
+        function selectedMove() {
+            if (!evaluationResult) return null;
+            if (evaluationResult.optimalMoves.length > 0) {
+                return evaluationResult.optimalMoves[0];
+            }
+            return evaluationResult.heuristicMove;
+        }
+
+        function maybeAutoPlay() {
+            if (editMode || gameState.gameOver || !evaluationResult) return;
+
+            const shouldPlay = gameState.isWolfTurn ? autoWolf : autoSheep;
+            if (!shouldPlay) return;
+
+            const move = selectedMove();
+            if (move) commitMove(move);
         }
 
         function updateHintBox() {
@@ -644,42 +885,68 @@
                 return;
             }
 
-            if (!evaluationEnabled) {
-                hintBox.innerHTML = 'Evaluation disabled. Toggle above to enable.';
+            if (gameState.gameOver) {
+                hintBox.innerHTML = 'Game over. Evaluation not needed.';
                 return;
             }
 
-            try {
-                const optimalMove = getOptimalMove();
-
-                if (gameState.isWolfTurn) {
-                    const wolfEval = evaluateWolf();
-                    const status = wolfEval ? '✓ Wolf can win' : '✗ Sheep can win';
-
-                    if (optimalMove) {
-                        hintBox.innerHTML = `
-                            <div>${status}</div>
-                            <div class="move-indicator">Optimal: Wolf to ${squareName(optimalMove.r, optimalMove.c)}</div>
-                        `;
-                    } else {
-                        hintBox.innerHTML = `<div>${status}</div><div class="move-indicator">No moves available - Sheep win!</div>`;
-                    }
-                } else {
-                    const sheepEval = evaluateSheep();
-                    const status = sheepEval ? '✓ Sheep can win' : '✗ Wolf can win';
-
-                    if (optimalMove) {
-                        hintBox.innerHTML = `
-                            <div>${status}</div>
-                            <div class="move-indicator">Optimal: Sheep ${optimalMove.sheepIdx} to ${squareName(optimalMove.r, optimalMove.c)}</div>
-                        `;
-                    } else {
-                        hintBox.innerHTML = `<div>${status}</div>`;
-                    }
-                }
-            } catch (e) {
-                hintBox.innerHTML = 'Evaluation in progress...';
+            if (evaluationError) {
+                hintBox.innerHTML = `Evaluation error: ${evaluationError}`;
+                return;
             }
+
+            if (evaluationInProgress) {
+                hintBox.innerHTML = 'Evaluation in progress in a background thread...';
+                return;
+            }
+
+            if (!evaluationResult) {
+                if (!evaluationEnabled && !autoSheep && !autoWolf) {
+                    hintBox.innerHTML = 'Evaluation disabled. Toggle above to enable.';
+                } else {
+                    hintBox.innerHTML = 'Evaluation queued...';
+                }
+                return;
+            }
+
+            const currentSide = gameState.isWolfTurn ? 'wolf' : 'sheep';
+            const currentSideWins = evaluationResult.winner === currentSide;
+            const status = currentSideWins
+                ? `✓ ${gameState.isWolfTurn ? 'Wolf' : 'Sheep'} can win`
+                : `✗ ${gameState.isWolfTurn ? 'Sheep' : 'Wolf'} can win`;
+
+            if (currentSideWins) {
+                const moveLabel = gameState.isWolfTurn
+                    ? `Optimal: ${formatMove(evaluationResult.optimalMoves[0])}`
+                    : `Optimal: ${formatMoveList(evaluationResult.optimalMoves)}`;
+                hintBox.innerHTML = `<div>${status}</div><div class="move-indicator">${moveLabel}</div>`;
+            } else {
+                hintBox.innerHTML = `
+                    <div>${status}</div>
+                    <div class="move-indicator">Heuristic: ${formatMove(evaluationResult.heuristicMove)}</div>
+                `;
+            }
+        }
+
+        function commitMove(move) {
+            gameState.history.push(JSON.parse(JSON.stringify(gameState)));
+
+            if (move.type === 'wolf') {
+                gameState.wolfPos = { r: move.r, c: move.c };
+            } else {
+                gameState.sheepPos[move.sheepIdx] = { r: move.r, c: move.c };
+            }
+
+            gameState.selectedPiece = null;
+            checkGameOver();
+            if (!gameState.gameOver) {
+                gameState.isWolfTurn = !gameState.isWolfTurn;
+            }
+
+            renderPieces();
+            updateHighlights();
+            updateStatus();
+            resetEvaluation();
         }
 
         function handleSquareClick(r, c, e) {
@@ -713,6 +980,7 @@
                         renderPieces();
                         updateHighlights();
                         updateStatus();
+                        resetEvaluation();
                     }
                 }
                 return;
@@ -742,28 +1010,7 @@
                     const moves = getWolfMoves();
                     const move = moves.find(m => m.r === r && m.c === c);
                     if (move) {
-                        gameState.history.push(JSON.parse(JSON.stringify(gameState)));
-                        gameState.wolfPos = { r, c };
-                        gameState.selectedPiece = null;
-
-                        checkGameOver();
-                        if (!gameState.gameOver) {
-                            gameState.isWolfTurn = false;
-                            if (autoSheep) {
-                                const move = getOptimalMove();
-                                if (move) {
-                                    gameState.sheepPos[move.sheepIdx] = { r: move.r, c: move.c };
-                                }
-                                checkGameOver();
-                                if (!gameState.gameOver) {
-                                    gameState.isWolfTurn = true;
-                                }
-                            }
-                        }
-                        updateHintBox();
-                        renderPieces();
-                        updateHighlights();
-                        updateStatus();
+                        commitMove({ type: 'wolf', r, c });
                         return;
                     }
                 }
@@ -772,18 +1019,12 @@
                     const moves = getSheepMoves();
                     const move = moves.find(m => m.sheepIdx === gameState.selectedPiece.idx && m.r === r && m.c === c);
                     if (move) {
-                        gameState.history.push(JSON.parse(JSON.stringify(gameState)));
-                        gameState.sheepPos[gameState.selectedPiece.idx] = { r, c };
-                        gameState.selectedPiece = null;
-
-                        checkGameOver();
-                        if (!gameState.gameOver) {
-                            gameState.isWolfTurn = true;
-                            updateHintBox();
-                        }
-                        renderPieces();
-                        updateHighlights();
-                        updateStatus();
+                        commitMove({
+                            type: 'sheep',
+                            sheepIdx: gameState.selectedPiece.idx,
+                            r,
+                            c
+                        });
                         return;
                     }
                 }
@@ -888,13 +1129,12 @@
                 document.querySelector(`input[name="sideToMove"][value="${gameState.isWolfTurn ? 'wolf' : 'sheep'}"]`).checked = true;
             } else {
                 gameState.history = [];
-                evaluationCache = { wolf: {}, sheep: {} };
                 checkGameOver();
             }
 
             updateHighlights();
             updateStatus();
-            updateHintBox();
+            resetEvaluation();
         }
 
         function undo() {
@@ -907,7 +1147,7 @@
                 renderPieces();
                 updateHighlights();
                 updateStatus();
-                updateHintBox();
+                resetEvaluation();
             }
         }
 
@@ -927,27 +1167,34 @@
                 winner: null,
                 selectedPiece: null
             };
-            evaluationCache = { wolf: {}, sheep: {} };
             document.getElementById('editPanel').hidden = true;
             document.getElementById('editBoardBtn').textContent = 'Edit Board';
             document.querySelector('input[name="sideToMove"][value="wolf"]').checked = true;
             renderPieces();
             updateHighlights();
             updateStatus();
-            updateHintBox();
+            resetEvaluation();
         }
 
         // Toggle evaluation
         document.getElementById('evaluationToggle').addEventListener('click', function() {
             evaluationEnabled = !evaluationEnabled;
             this.classList.toggle('active');
-            updateHintBox();
+            resetEvaluation();
         });
 
         // Toggle auto play sheep
         document.getElementById('autoSheep').addEventListener('click', function() {
             this.classList.toggle('active');
             autoSheep = !autoSheep;
+            resetEvaluation();
+        });
+
+        // Toggle auto play wolf
+        document.getElementById('autoWolf').addEventListener('click', function() {
+            this.classList.toggle('active');
+            autoWolf = !autoWolf;
+            resetEvaluation();
         });
 
         document.querySelectorAll('input[name="sideToMove"]').forEach(input => {
@@ -957,7 +1204,7 @@
                 gameState.selectedPiece = null;
                 updateHighlights();
                 updateStatus();
-                updateHintBox();
+                resetEvaluation();
             });
         });
 
