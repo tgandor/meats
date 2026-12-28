@@ -28,6 +28,7 @@
             display: flex;
             flex-direction: column;
             gap: 15px;
+            width: 444px;
         }
 
         .board-frame {
@@ -286,6 +287,10 @@
             <div class="status" id="status">
                 Click to select a piece, then click a valid destination to move.
             </div>
+            <div class="hint-box" id="hintBox">
+                Evaluation disabled. Toggle above to enable.
+            </div>
+
         </div>
 
         <div class="controls">
@@ -328,10 +333,6 @@
                     <label><input type="radio" name="sideToMove" value="wolf" checked> Wolf</label>
                     <label><input type="radio" name="sideToMove" value="sheep"> Sheep</label>
                 </fieldset>
-            </div>
-
-            <div class="hint-box" id="hintBox">
-                Evaluation disabled. Toggle above to enable.
             </div>
 
             <div class="info-panel">
@@ -856,7 +857,33 @@
         }
 
         function formatMoveList(moves) {
-            return moves.map(formatMove).join(', ');
+            candidates = getSheepMoves();
+            const candstats = {};
+            for (const m of candidates) {
+                (candstats[m.sheepIdx] ??= []).push(m);
+            }
+
+            const sheep = [];
+            const out_moves = [];
+            const stats = new Map();
+
+            for (const m of moves) {
+                if (!stats.has(m.sheepIdx)) {
+                    stats.set(m.sheepIdx, []);
+                    sheep.push(m.sheepIdx);
+                }
+                stats.get(m.sheepIdx).push(m);
+            }
+
+            for (const sheepIdx of sheep) {
+                const st = stats.get(sheepIdx);
+                if (st.length == 2 || st.length == candstats[sheepIdx].length)
+                    out_moves.push(`Sheep ${sheepIdx}`)
+                else
+                    for (m of stats.get(sheepIdx).map(formatMove))
+                        out_moves.push(m);
+            }
+            return out_moves.join(', ');
         }
 
         function selectedMove() {
@@ -918,7 +945,7 @@
             if (currentSideWins) {
                 const moveLabel = gameState.isWolfTurn
                     ? `Optimal: ${formatMove(evaluationResult.optimalMoves[0])}`
-                    : `Optimal: ${formatMoveList(evaluationResult.optimalMoves)}`;
+                    : `Optimal:<br>${formatMoveList(evaluationResult.optimalMoves)}`;
                 hintBox.innerHTML = `<div>${status}</div><div class="move-indicator">${moveLabel}</div>`;
             } else {
                 hintBox.innerHTML = `
