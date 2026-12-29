@@ -1227,6 +1227,10 @@
         document.getElementById('autoSheep').addEventListener('click', function() {
             this.classList.toggle('active');
             autoSheep = !autoSheep;
+            if (autoSheep) {
+                evaluationEnabled = true;
+                document.getElementById('evaluationToggle').classList.add('active');
+            }
             resetEvaluation();
         });
 
@@ -1234,6 +1238,10 @@
         document.getElementById('autoWolf').addEventListener('click', function() {
             this.classList.toggle('active');
             autoWolf = !autoWolf;
+            if (autoWolf) {
+                evaluationEnabled = true;
+                document.getElementById('evaluationToggle').classList.add('active');
+            }
             resetEvaluation();
         });
 
