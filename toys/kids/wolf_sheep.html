@@ -955,8 +955,15 @@
             }
         }
 
+        function snapshotState() {
+            return JSON.parse(JSON.stringify({
+                ...gameState,
+                history: []
+            }));
+        }
+
         function commitMove(move) {
-            gameState.history.push(JSON.parse(JSON.stringify(gameState)));
+            gameState.history.push(snapshotState());
 
             if (move.type === 'wolf') {
                 gameState.wolfPos = { r: move.r, c: move.c };
@@ -1166,8 +1173,14 @@
 
         function undo() {
             if (gameState.history.length > 0) {
-                gameState = JSON.parse(JSON.stringify(gameState.history.pop()));
-                gameState.history = gameState.history || [];
+                autoSheep = false;
+                autoWolf = false;
+                document.getElementById('autoWolf').classList.remove("active");
+                document.getElementById('autoSheep').classList.remove("active");
+                const history = gameState.history;
+                const previous = history.pop();
+                gameState = JSON.parse(JSON.stringify(previous));
+                gameState.history = history;
                 gameState.selectedPiece = null;
                 gameState.gameOver = false;
                 gameState.winner = null;
