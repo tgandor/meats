@@ -1,4 +1,5 @@
 import json
+import random
 import sys
 import tkinter as tk
 from tkinter import messagebox, filedialog
@@ -340,6 +341,15 @@ class ModernSudokuApp:
             command=self.check_action,
         ).pack(fill="x", pady=5)
 
+        tk.Button(
+            action_frame,
+            text="HINT",
+            font=("Helvetica", 12),
+            bg=self.COLORS["highlight"],
+            fg="white", relief="flat",
+            command=self.hint_action,
+        ).pack(fill="x", pady=5)
+
         self.guess_button = tk.Button(
             action_frame,
             text="ZGADNIJ",
@@ -412,6 +422,62 @@ class ModernSudokuApp:
         self.cells[(r, c)].config(bg=self.COLORS["accent"])
         self.mark_mode = None
         self.root.focus_set()  # return keyboard focus to root so <Key> binding fires
+
+    def _find_hint_cells(self):
+        hint_cells = set()
+
+        def digit_is_candidate(r, c, digit):
+            if self.grid_data[r][c] != 0:
+                return False
+            if digit in self.grid_data[r]:
+                return False
+            if any(self.grid_data[rr][c] == digit for rr in range(9)):
+                return False
+            box_r, box_c = 3 * (r // 3), 3 * (c // 3)
+            if any(
+                self.grid_data[rr][cc] == digit
+                for rr in range(box_r, box_r + 3)
+                for cc in range(box_c, box_c + 3)
+            ):
+                return False
+            return True
+
+        def only_candidate_in_unit(r, c, digit, unit_cells):
+            return all(
+                (rr, cc) == (r, c) or not digit_is_candidate(rr, cc, digit)
+                for rr, cc in unit_cells
+            )
+
+        for r in range(9):
+            for c in range(9):
+                if self.grid_data[r][c] != 0:
+                    continue
+                for digit in range(1, 10):
+                    if not digit_is_candidate(r, c, digit):
+                        continue
+                    row_cells = [(r, cc) for cc in range(9)]
+                    col_cells = [(rr, c) for rr in range(9)]
+                    box_r, box_c = 3 * (r // 3), 3 * (c // 3)
+                    box_cells = [
+                        (rr, cc)
+                        for rr in range(box_r, box_r + 3)
+                        for cc in range(box_c, box_c + 3)
+                    ]
+                    if (
+                        only_candidate_in_unit(r, c, digit, row_cells)
+                        or only_candidate_in_unit(r, c, digit, col_cells)
+                        or only_candidate_in_unit(r, c, digit, box_cells)
+                    ):
+                        hint_cells.add((r, c))
+                        break
+        return hint_cells
+
+    def hint_action(self):
+        hint_cells = self._find_hint_cells()
+        if not hint_cells:
+            messagebox.showinfo("Wskazówka", "brak wskazówek")
+            return
+        self.select_cell(*random.choice(tuple(hint_cells)))
 
     # ── number input ─────────────────────────────────────────────────────────
 
